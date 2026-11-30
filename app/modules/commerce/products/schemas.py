@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -13,6 +14,7 @@ from app.core.filters import (
     OptInt,
     OptStr,
     OptUUID,
+    SortOrder,
 )
 
 
@@ -37,6 +39,9 @@ class ProductFilterParams(BaseFilterParams):
 
 class ProductListQuery(ListQueryMixin, ProductFilterParams):
     """Query params completos para listado paginado de productos."""
+
+    sort_by: OptStr = "created_at"
+    sort_order: SortOrder = "desc"
 
 
 class ProductBase(BaseModel):
@@ -79,6 +84,7 @@ class ProductUpdate(BaseModel):
 
 class ProductRead(ProductBase):
     id: UUID
+    created_at: datetime | None = None
     name: str = ""
     item_number: int | None = None
     master_code: str | None = None
@@ -96,17 +102,22 @@ class ProductRead(ProductBase):
     @model_validator(mode="before")
     @classmethod
     def fallback_prices(cls, data: Any) -> Any:
-        if not isinstance(data, dict):
-            pub = getattr(data, "published_price", None)
-            min_p = getattr(data, "minimum_price", None)
-            master = getattr(data, "master_product", None)
-            if (pub is None or min_p is None) and master:
-                d = {k: getattr(data, k) for k in dir(data) if not k.startswith("_")}
-                if pub is None:
-                    d["published_price"] = (
-                        getattr(master, "published_price", 0.0) or 0.0
-                    )
-                if min_p is None:
-                    d["minimum_price"] = getattr(master, "minimum_price", 0.0) or 0.0
-                return d
-        return data
+        if isinstance(data, dict):
+            return data
+        pub = getattr(data, "published_price", None)
+        min_p = getattr(data, "minimum_price", None)
+        if (pub is not None and pub > 0) and (min_p is not None and min_p > 0):
+            return data
+        master = getattr(data, "master_product", None)
+        if not master:
+            return data
+        d = {
+            field: getattr(data, field)
+            for field in cls.model_fields
+            if hasattr(data, field)
+        }
+        if pub is None or pub <= 0:
+            d["published_price"] = getattr(master, "published_price", 0.0) or 0.0
+        if min_p is None or min_p <= 0:
+            d["minimum_price"] = getattr(master, "minimum_price", 0.0) or 0.0
+        return d

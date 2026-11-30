@@ -11,6 +11,7 @@ from app.core.filters import (
     OptFloat,
     OptStr,
     OptUUID,
+    SortOrder,
 )
 from app.modules.commerce.constants import (
     SaleDeliveryModality,
@@ -45,7 +46,7 @@ class SaleFilterParams(BaseFilterParams):
 class SaleListQuery(ListQueryMixin, SaleFilterParams):
     """Query params completos para listado paginado de ventas."""
 
-    sort_order: str = "desc"
+    sort_order: SortOrder = "desc"
 
 
 class SaleItemBase(BaseModel):

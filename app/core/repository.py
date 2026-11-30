@@ -2,6 +2,7 @@ import uuid
 from typing import Any, Mapping, Optional, Sequence, Type
 
 from sqlalchemy import String, cast
+from sqlalchemy import inspect as sa_inspect
 from sqlmodel import Session, SQLModel, col, func, or_, select
 
 from app.core.filters import (
@@ -16,10 +17,16 @@ from app.core.filters import (
 class BaseRepository[ModelType: SQLModel]:
     searchable_fields: list[str] = []
     filter_fields: dict[str, FilterOp | FilterSpec] = {}
+    sortable_fields: frozenset[str] | set[str] | Mapping[str, Any] | None = None
+    excluded_sort_fields: frozenset[str] = frozenset({"password_hash"})
 
     def __init__(self, session: Session, model: Type[ModelType]):
         self.session = session
         self.model = model
+
+    def _base_select_statement(self) -> Any:
+        """Hook para personalizar el SELECT base (p. ej. selectinload en subclases)."""
+        return select(self.model)
 
     def _apply_filters(
         self,
@@ -59,6 +66,64 @@ class BaseRepository[ModelType: SQLModel]:
                 statement = statement.where(or_(*search_filters))
         return statement
 
+    def _model_columns(self) -> Any:
+        mapper = sa_inspect(self.model, raiseerr=False)
+        return mapper.columns if mapper is not None else {}
+
+    def _resolve_sort_column(self, sort_by: str) -> Any | None:
+        if sort_by in self.excluded_sort_fields:
+            return None
+
+        table_columns = self._model_columns()
+
+        if isinstance(self.sortable_fields, Mapping):
+            mapped = self.sortable_fields.get(sort_by)
+            if mapped is None:
+                return None
+            if isinstance(mapped, str):
+                return getattr(self.model, mapped) if mapped in table_columns else None
+            return mapped
+
+        if self.sortable_fields is not None and sort_by not in self.sortable_fields:
+            return None
+
+        if sort_by in table_columns:
+            return getattr(self.model, sort_by)
+
+        return None
+
+    def _order_statement(
+        self,
+        statement: Any,
+        expr: Any,
+        sort_order: str = "asc",
+        sort_by: Optional[str] = None,
+    ) -> Any:
+        is_desc = sort_order.strip().lower() == "desc"
+        ordered = statement.order_by(expr.desc() if is_desc else expr.asc())
+        table_columns = self._model_columns()
+        if sort_by != "id" and "id" in table_columns:
+            id_col = table_columns["id"]
+            ordered = ordered.order_by(id_col.desc() if is_desc else id_col.asc())
+        return ordered
+
+    def _apply_sorting(
+        self,
+        statement: Any,
+        sort_by: Optional[str] = None,
+        sort_order: str = "asc",
+    ) -> Any:
+        if not sort_by:
+            return statement
+
+        column = self._resolve_sort_column(sort_by)
+        if column is not None:
+            return self._order_statement(
+                statement, column, sort_order=sort_order, sort_by=sort_by
+            )
+
+        return statement
+
     def get_all(
         self,
         offset: int = 0,
@@ -69,24 +134,21 @@ class BaseRepository[ModelType: SQLModel]:
         extra_filters: Optional[list[Any]] = None,
         filters: BaseFilterParams | Mapping[str, Any] | None = None,
     ) -> Sequence[ModelType]:
-        statement = select(self.model)
+        statement = self._base_select_statement()
 
         # Apply generic search and declarative filters
         statement = self._apply_search(statement, search)
         statement = self._apply_filters(
             statement, filters=filters, extra_filters=extra_filters
         )
-
-        if sort_by and hasattr(self.model, sort_by):
-            column = getattr(self.model, sort_by)
-            if sort_order.lower() == "desc":
-                statement = statement.order_by(column.desc())
-            else:
-                statement = statement.order_by(column.asc())
+        statement = self._apply_sorting(
+            statement, sort_by=sort_by, sort_order=sort_order
+        )
 
         # Proteger contra ataques DoS de memoria acotando el límite entre 1 y 500
+        safe_offset = max(0, offset)
         safe_limit = min(max(1, limit), 500) if limit is not None else 100
-        statement = statement.offset(offset).limit(safe_limit)
+        statement = statement.offset(safe_offset).limit(safe_limit)
         return self.session.exec(statement).all()  # type: ignore[no-any-return]
 
     def count(

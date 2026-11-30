@@ -13,6 +13,7 @@ from app.core.filters import (
     OptFloat,
     OptStr,
     OptUUID,
+    SortOrder,
     SortQueryMixin,
 )
 
@@ -42,7 +43,7 @@ class BatchPortfolioQuery(SortQueryMixin, BatchFilterParams):
     """Query params para reporte de portafolio de lotes."""
 
     sort_by: OptStr = "purchase_date"
-    sort_order: str = "desc"
+    sort_order: SortOrder = "desc"
 
 
 class BatchBase(BaseModel):

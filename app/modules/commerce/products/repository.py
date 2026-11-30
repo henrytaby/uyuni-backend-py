@@ -1,14 +1,37 @@
-from typing import Any
+from typing import Any, Optional
+from uuid import UUID
 
-from sqlmodel import Session, col, or_
+from sqlalchemy import and_, case, func
+from sqlalchemy.orm import selectinload
+from sqlmodel import Session, col, or_, select
 
 from app.core.filters import FilterOp, FilterSpec, accent_insensitive_ilike
 from app.core.repository import BaseRepository
+from app.modules.commerce.batches.models import Batch
 from app.modules.commerce.constants import parse_search_int
+from app.modules.commerce.product_masters.models import ProductMaster
 from app.modules.commerce.product_masters.repository import (
     build_product_master_id_subquery,
 )
 from app.modules.commerce.products.models import Product
+
+_MASTER_SORT_FIELDS: dict[str, str] = {
+    "name": "name",
+    "item_number": "item_number",
+    "master_item_number": "item_number",
+    "master_code": "code",
+    "code": "code",
+}
+
+_BATCH_SORT_FIELDS: dict[str, str] = {
+    "batch_name": "name",
+    "batch_code": "code",
+}
+
+_EFFECTIVE_PRICE_FIELDS: dict[str, str] = {
+    "published_price": "published_price",
+    "minimum_price": "minimum_price",
+}
 
 
 class ProductRepository(BaseRepository[Product]):
@@ -34,6 +57,54 @@ class ProductRepository(BaseRepository[Product]):
     def __init__(self, session: Session):
         super().__init__(session, Product)
 
+    def _base_select_statement(self) -> Any:
+        return select(Product).options(
+            selectinload(Product.master_product).selectinload(ProductMaster.images),  # type: ignore[arg-type]
+            selectinload(Product.master_product).selectinload(ProductMaster.category),  # type: ignore[arg-type]
+            selectinload(Product.batch),  # type: ignore[arg-type]
+        )
+
+    @staticmethod
+    def effective_price_expr(product_col: Any, master_col: Any) -> Any:
+        """Expresión SQL del precio efectivo con fallback al ProductMaster."""
+        return case(
+            (and_(product_col.is_not(None), product_col > 0), product_col),
+            else_=func.coalesce(master_col, 0.0),
+        )
+
+    def build_extra_filters(
+        self,
+        category_id: UUID | None = None,
+        min_price: float | None = None,
+        max_price: float | None = None,
+    ) -> list[Any] | None:
+        """Construye cláusulas SQL relacionales compartidas entre listado y conteo."""
+        extra_filters: list[Any] = []
+        if category_id is not None:
+            extra_filters.append(
+                col(Product.master_product_id).in_(
+                    select(col(ProductMaster.id)).where(
+                        col(ProductMaster.category_id) == category_id
+                    )
+                )
+            )
+
+        if min_price is not None or max_price is not None:
+            master_pub_sq = (
+                select(col(ProductMaster.published_price))
+                .where(col(ProductMaster.id) == col(Product.master_product_id))
+                .scalar_subquery()
+            )
+            eff_price = self.effective_price_expr(
+                col(Product.published_price), master_pub_sq
+            )
+            if min_price is not None:
+                extra_filters.append(eff_price >= min_price)
+            if max_price is not None:
+                extra_filters.append(eff_price <= max_price)
+
+        return extra_filters or None
+
     def _apply_search(self, statement: Any, search: str | None = None) -> Any:
         if not search:
             return statement
@@ -55,3 +126,50 @@ class ProductRepository(BaseRepository[Product]):
             search_filters.append(col(Product.sheet_row_id) == num)
 
         return statement.where(or_(*search_filters))
+
+    def _apply_sorting(
+        self,
+        statement: Any,
+        sort_by: Optional[str] = None,
+        sort_order: str = "asc",
+    ) -> Any:
+        if not sort_by:
+            return statement
+
+        if sort_by in _MASTER_SORT_FIELDS:
+            master_attr = _MASTER_SORT_FIELDS[sort_by]
+            statement = statement.outerjoin(
+                ProductMaster,
+                col(Product.master_product_id) == col(ProductMaster.id),
+            )
+            expr = col(getattr(ProductMaster, master_attr))
+            return self._order_statement(
+                statement, expr, sort_order=sort_order, sort_by=sort_by
+            )
+
+        if sort_by in _BATCH_SORT_FIELDS:
+            batch_attr = _BATCH_SORT_FIELDS[sort_by]
+            statement = statement.outerjoin(
+                Batch,
+                col(Product.batch_id) == col(Batch.id),
+            )
+            expr = col(getattr(Batch, batch_attr))
+            return self._order_statement(
+                statement, expr, sort_order=sort_order, sort_by=sort_by
+            )
+
+        if sort_by in _EFFECTIVE_PRICE_FIELDS:
+            price_attr = _EFFECTIVE_PRICE_FIELDS[sort_by]
+            statement = statement.outerjoin(
+                ProductMaster,
+                col(Product.master_product_id) == col(ProductMaster.id),
+            )
+            expr = self.effective_price_expr(
+                col(getattr(Product, price_attr)),
+                col(getattr(ProductMaster, price_attr)),
+            )
+            return self._order_statement(
+                statement, expr, sort_order=sort_order, sort_by=sort_by
+            )
+
+        return super()._apply_sorting(statement, sort_by=sort_by, sort_order=sort_order)

@@ -1,7 +1,6 @@
 from typing import Any, Mapping, Sequence
 from uuid import UUID
 
-from sqlalchemy import and_, case, func
 from sqlmodel import Session, col, select
 
 from app.core.exceptions import NotFoundException
@@ -40,8 +39,8 @@ class ProductService:
 
         return created
 
-    @staticmethod
     def _resolve_filters_and_extra(
+        self,
         filters: BaseFilterParams | Mapping[str, Any] | None,
         batch_id: UUID | None,
         master_product_id: UUID | None,
@@ -59,41 +58,12 @@ class ProductService:
         if status is not None:
             merged.setdefault("status", status)
 
-        extra_filters: list[Any] = []
-        category_id = merged.get("category_id")
-        if category_id is not None:
-            extra_filters.append(
-                col(Product.master_product_id).in_(
-                    select(col(ProductMaster.id)).where(
-                        col(ProductMaster.category_id) == category_id
-                    )
-                )
-            )
-
-        min_price = merged.get("min_price")
-        max_price = merged.get("max_price")
-        if min_price is not None or max_price is not None:
-            master_pub_sq = (
-                select(col(ProductMaster.published_price))
-                .where(col(ProductMaster.id) == col(Product.master_product_id))
-                .scalar_subquery()
-            )
-            eff_price_expr: Any = case(
-                (
-                    and_(
-                        col(Product.published_price).is_not(None),
-                        col(Product.published_price) > 0,
-                    ),
-                    col(Product.published_price),
-                ),
-                else_=func.coalesce(master_pub_sq, 0.0),
-            )
-            if min_price is not None:
-                extra_filters.append(eff_price_expr >= min_price)
-            if max_price is not None:
-                extra_filters.append(eff_price_expr <= max_price)
-
-        return merged, (extra_filters or None)
+        extra_filters = self.repository.build_extra_filters(
+            category_id=merged.get("category_id"),
+            min_price=merged.get("min_price"),
+            max_price=merged.get("max_price"),
+        )
+        return merged, extra_filters
 
     def get_all(
         self,

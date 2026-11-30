@@ -9,7 +9,7 @@ import unicodedata
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from enum import Enum
-from typing import Annotated, Any, Mapping
+from typing import Annotated, Any, Literal, Mapping
 from uuid import UUID
 
 from pydantic import BaseModel, BeforeValidator, Field
@@ -82,6 +82,13 @@ def _parse_multi_uuid(value: Any) -> list[UUID] | None:
     return result or None
 
 
+def _normalize_sort_order(value: Any) -> Any:
+    if isinstance(value, str):
+        cleaned = value.strip().lower()
+        return cleaned or "asc"
+    return value
+
+
 OptStr = Annotated[str | None, BeforeValidator(_empty_str_to_none)]
 OptBool = Annotated[bool | None, BeforeValidator(_empty_str_to_none)]
 OptInt = Annotated[int | None, BeforeValidator(_empty_str_to_none)]
@@ -90,6 +97,7 @@ OptDate = Annotated[date | None, BeforeValidator(_empty_str_to_none)]
 OptUUID = Annotated[UUID | None, BeforeValidator(_empty_str_to_none)]
 MultiStr = Annotated[list[str] | None, BeforeValidator(_parse_multi_str)]
 MultiUUID = Annotated[list[UUID] | None, BeforeValidator(_parse_multi_uuid)]
+SortOrder = Annotated[Literal["asc", "desc"], BeforeValidator(_normalize_sort_order)]
 
 _RESERVED_QUERY_KEYS = frozenset({"offset", "limit", "sort_by", "sort_order", "search"})
 
@@ -133,7 +141,7 @@ class SortQueryMixin(BaseModel):
     """Mixin estándar de ordenamiento para reportes y listados."""
 
     sort_by: OptStr = None
-    sort_order: str = "asc"
+    sort_order: SortOrder = "asc"
 
 
 class ListQueryMixin(SortQueryMixin):

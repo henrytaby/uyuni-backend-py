@@ -4460,3 +4460,134 @@ def test_partial_merma_calculations_across_product_batch_sale_and_round(
     assert rnd_metrics["merma_items"] == 3
     assert rnd_metrics["capital_invested"] == 900.0
     assert rnd_metrics["capital_recovered"] == 800.0
+
+
+def test_products_sort_by_name_and_delegated_fields(
+    client: TestClient, session: Session, superuser_token_headers: dict
+):
+    master_svc = ProductMasterService(session)
+    product_svc = ProductService(session)
+    batch_svc = BatchService(session)
+
+    b1 = batch_svc.create(
+        Batch(
+            code="LOT-SORT-01",
+            name="Caja Alpha",
+            purchase_price=500.0,
+            initial_items_count=10,
+        )
+    )
+    b2 = batch_svc.create(
+        Batch(
+            code="LOT-SORT-02",
+            name="Caja Zeta",
+            purchase_price=500.0,
+            initial_items_count=10,
+        )
+    )
+
+    m1 = master_svc.create(
+        ProductMaster(
+            item_number=901,
+            code="SKU-ZETA",
+            name="Zeta Proyector",
+            published_price=300.0,
+            minimum_price=240.0,
+        )
+    )
+    m2 = master_svc.create(
+        ProductMaster(
+            item_number=902,
+            code="SKU-ALFA",
+            name="Alfa Foco",
+            published_price=100.0,
+            minimum_price=80.0,
+        )
+    )
+
+    # Producto con fallback desde maestro cuando precio en lote es 0.0
+    p1 = Product(
+        master_product_id=m1.id,
+        batch_id=b2.id,
+        published_price=0.0,
+        minimum_price=0.0,
+    )
+    session.add(p1)
+    session.commit()
+    session.refresh(p1)
+
+    product_svc.create(
+        Product(
+            master_product_id=m2.id,
+            batch_id=b1.id,
+            published_price=100.0,
+            minimum_price=80.0,
+        )
+    )
+
+    # 1. Ordenar por 'name' ascendente y descendente
+    res_asc = client.get(
+        "/api/commerce/products/?offset=0&limit=15&sort_by=name&sort_order=asc",
+        headers=superuser_token_headers,
+    )
+    assert res_asc.status_code == 200
+    names = [i["name"] for i in res_asc.json()]
+    assert names.index("Alfa Foco") < names.index("Zeta Proyector")
+
+    res_desc = client.get(
+        "/api/commerce/products/?offset=0&limit=15&sort_by=name&sort_order=desc",
+        headers=superuser_token_headers,
+    )
+    assert res_desc.status_code == 200
+    names_desc = [i["name"] for i in res_desc.json()]
+    assert names_desc.index("Zeta Proyector") < names_desc.index("Alfa Foco")
+
+    # 2. Ordenar por item_number, master_code, batch_name y precios efectivos
+    res_item = client.get(
+        "/api/commerce/products/?sort_by=item_number&sort_order=asc",
+        headers=superuser_token_headers,
+    )
+    assert res_item.status_code == 200
+    item_nums = [i["item_number"] for i in res_item.json()]
+    assert item_nums.index(901) < item_nums.index(902)
+
+    res_code = client.get(
+        "/api/commerce/products/?sort_by=master_code&sort_order=asc",
+        headers=superuser_token_headers,
+    )
+    assert res_code.status_code == 200
+    codes = [i["master_code"] for i in res_code.json()]
+    assert codes.index("SKU-ALFA") < codes.index("SKU-ZETA")
+
+    res_batch = client.get(
+        "/api/commerce/products/?sort_by=batch_name&sort_order=desc",
+        headers=superuser_token_headers,
+    )
+    assert res_batch.status_code == 200
+    batches = [i["batch_name"] for i in res_batch.json()]
+    assert batches.index("Caja Zeta") < batches.index("Caja Alpha")
+
+    res_price = client.get(
+        "/api/commerce/products/?sort_by=published_price&sort_order=desc",
+        headers=superuser_token_headers,
+    )
+    assert res_price.status_code == 200
+    price_items = res_price.json()
+    price_names = [i["name"] for i in price_items]
+    assert price_names.index("Zeta Proyector") < price_names.index("Alfa Foco")
+    zeta_item = next(i for i in price_items if i["name"] == "Zeta Proyector")
+    assert zeta_item["published_price"] == 300.0
+    assert zeta_item["minimum_price"] == 240.0
+
+    # 3. Seguridad: relación no debe lanzar 500; sort_order inválido -> 422
+    res_rel = client.get(
+        "/api/commerce/products/?sort_by=master_product&sort_order=ASC",
+        headers=superuser_token_headers,
+    )
+    assert res_rel.status_code == 200
+
+    res_bad_order = client.get(
+        "/api/commerce/products/?sort_by=name&sort_order=invalid",
+        headers=superuser_token_headers,
+    )
+    assert res_bad_order.status_code == 422
