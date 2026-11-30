@@ -138,7 +138,11 @@ class BaseFilterParams(BaseModel):
 
 
 class SortQueryMixin(BaseModel):
-    """Mixin estándar de ordenamiento para reportes y listados."""
+    """Mixin estándar de ordenamiento para reportes y listados.
+
+    sort_order se valida estrictamente ('asc' | 'desc', HTTP 422 si es inválido);
+    sort_by no soportado es ignorado de forma segura por el repositorio (HTTP 200).
+    """
 
     sort_by: OptStr = None
     sort_order: SortOrder = "asc"

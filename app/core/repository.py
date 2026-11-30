@@ -1,4 +1,5 @@
 import uuid
+from functools import lru_cache
 from typing import Any, Mapping, Optional, Sequence, Type
 
 from sqlalchemy import String, cast
@@ -14,10 +15,16 @@ from app.core.filters import (
 )
 
 
+@lru_cache(maxsize=None)
+def _get_model_columns(model: type[SQLModel]) -> Any:
+    mapper = sa_inspect(model, raiseerr=False)
+    return mapper.columns if mapper is not None else {}
+
+
 class BaseRepository[ModelType: SQLModel]:
     searchable_fields: list[str] = []
     filter_fields: dict[str, FilterOp | FilterSpec] = {}
-    sortable_fields: frozenset[str] | set[str] | Mapping[str, Any] | None = None
+    sortable_fields: frozenset[str] | set[str] | None = None
     excluded_sort_fields: frozenset[str] = frozenset({"password_hash"})
 
     def __init__(self, session: Session, model: Type[ModelType]):
@@ -66,27 +73,14 @@ class BaseRepository[ModelType: SQLModel]:
                 statement = statement.where(or_(*search_filters))
         return statement
 
-    def _model_columns(self) -> Any:
-        mapper = sa_inspect(self.model, raiseerr=False)
-        return mapper.columns if mapper is not None else {}
-
     def _resolve_sort_column(self, sort_by: str) -> Any | None:
         if sort_by in self.excluded_sort_fields:
             return None
 
-        table_columns = self._model_columns()
-
-        if isinstance(self.sortable_fields, Mapping):
-            mapped = self.sortable_fields.get(sort_by)
-            if mapped is None:
-                return None
-            if isinstance(mapped, str):
-                return getattr(self.model, mapped) if mapped in table_columns else None
-            return mapped
-
         if self.sortable_fields is not None and sort_by not in self.sortable_fields:
             return None
 
+        table_columns = _get_model_columns(self.model)
         if sort_by in table_columns:
             return getattr(self.model, sort_by)
 
@@ -101,7 +95,7 @@ class BaseRepository[ModelType: SQLModel]:
     ) -> Any:
         is_desc = sort_order.strip().lower() == "desc"
         ordered = statement.order_by(expr.desc() if is_desc else expr.asc())
-        table_columns = self._model_columns()
+        table_columns = _get_model_columns(self.model)
         if sort_by != "id" and "id" in table_columns:
             id_col = table_columns["id"]
             ordered = ordered.order_by(id_col.desc() if is_desc else id_col.asc())
@@ -113,6 +107,7 @@ class BaseRepository[ModelType: SQLModel]:
         sort_by: Optional[str] = None,
         sort_order: str = "asc",
     ) -> Any:
+        """Aplica ORDER BY permitido; sort_by no soportado se ignora (HTTP 200)."""
         if not sort_by:
             return statement
 

@@ -4591,3 +4591,10 @@ def test_products_sort_by_name_and_delegated_fields(
         headers=superuser_token_headers,
     )
     assert res_bad_order.status_code == 422
+
+    # Campo no incluido en sortable_fields se ignora con 200 (whitelist)
+    res_disallowed = client.get(
+        "/api/commerce/products/?sort_by=created_by_id&sort_order=asc",
+        headers=superuser_token_headers,
+    )
+    assert res_disallowed.status_code == 200

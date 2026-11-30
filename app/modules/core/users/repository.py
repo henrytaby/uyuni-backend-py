@@ -27,6 +27,24 @@ class UserRepository(BaseRepository[User]):
         "created_from": FilterSpec("created_at", FilterOp.DATE_FROM),
         "created_to": FilterSpec("created_at", FilterOp.DATE_TO),
     }
+    sortable_fields = frozenset(
+        {
+            "id",
+            "username",
+            "email",
+            "first_name",
+            "last_name",
+            "phone",
+            "country",
+            "city",
+            "is_active",
+            "is_superuser",
+            "is_verified",
+            "created_at",
+            "updated_at",
+            "last_login_at",
+        }
+    )
 
     def __init__(self, session: Session):
         super().__init__(session, User)

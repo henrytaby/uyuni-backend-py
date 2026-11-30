@@ -9,7 +9,10 @@ from app.core.filters import FilterOp, FilterSpec, accent_insensitive_ilike
 from app.core.repository import BaseRepository
 from app.modules.commerce.batches.models import Batch
 from app.modules.commerce.constants import parse_search_int
-from app.modules.commerce.product_masters.models import ProductMaster
+from app.modules.commerce.product_masters.models import (
+    ProductMaster,
+    ProductMasterImage,
+)
 from app.modules.commerce.product_masters.repository import (
     build_product_master_id_subquery,
 )
@@ -53,13 +56,39 @@ class ProductRepository(BaseRepository[Product]):
         "min_available_qty": FilterSpec("available_quantity", FilterOp.GTE),
         "max_available_qty": FilterSpec("available_quantity", FilterOp.LTE),
     }
+    sortable_fields = frozenset(
+        {
+            "id",
+            "created_at",
+            "updated_at",
+            "variant_name",
+            "sheet_row_id",
+            "cost_price",
+            "published_price",
+            "minimum_price",
+            "initial_quantity",
+            "sold_quantity",
+            "merma_quantity",
+            "available_quantity",
+            "status",
+            "is_reviewed",
+        }
+    )
 
     def __init__(self, session: Session):
         super().__init__(session, Product)
 
     def _base_select_statement(self) -> Any:
         return select(Product).options(
-            selectinload(Product.master_product).selectinload(ProductMaster.images),  # type: ignore[arg-type]
+            selectinload(Product.master_product)  # type: ignore[arg-type]
+            .selectinload(ProductMaster.images)  # type: ignore[arg-type]
+            .load_only(
+                ProductMasterImage.id,  # type: ignore[arg-type]
+                ProductMasterImage.product_master_id,  # type: ignore[arg-type]
+                ProductMasterImage.url,  # type: ignore[arg-type]
+                ProductMasterImage.is_cover,  # type: ignore[arg-type]
+                ProductMasterImage.sort_order,  # type: ignore[arg-type]
+            ),
             selectinload(Product.master_product).selectinload(ProductMaster.category),  # type: ignore[arg-type]
             selectinload(Product.batch),  # type: ignore[arg-type]
         )
