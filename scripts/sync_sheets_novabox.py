@@ -515,6 +515,23 @@ def run_migration(cache_dir: str, db_url: str, dry_run: bool = False) -> None:
 
         print(f"  ✓ {stats['rounds']} rondas de inversión procesadas.")
 
+        # Ronda de respaldo para lotes cuya ronda de origen no se pudo mapear.
+        # Toda caja debe quedar asociada a una ronda de inversión.
+        legacy_round = session.exec(
+            select(InvestmentRound).where(InvestmentRound.code == "RONDA-LEGACY")
+        ).first()
+        if not legacy_round:
+            legacy_round = InvestmentRound(
+                code="RONDA-LEGACY",
+                name="Ronda Legacy (Lotes sin ronda de origen)",
+                currency="BOB",
+                status="ACTIVE",
+            )
+            if not dry_run:
+                session.add(legacy_round)
+                session.flush()
+        legacy_round_id = legacy_round.id
+
         # ----------------------------------------------------
         # 4. CAJAS / LOTES (Cajas_Lotes)
         # ----------------------------------------------------
@@ -568,6 +585,8 @@ def run_migration(cache_dir: str, db_url: str, dry_run: bool = False) -> None:
                 or "ataud 2" in b_lower
             ):
                 r_id = round_by_num.get(3)
+
+            r_id = r_id or legacy_round_id
 
             existing = session.exec(select(Batch).where(Batch.name == name)).first()
             if not existing:

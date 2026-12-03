@@ -137,7 +137,7 @@ Content-Type: application/json
 
 > [!WARNING]
 > **Campos Estrictamente Prohibidos:**
-> Si el cliente intenta enviar campos como `is_superuser`, `role_slugs`, `is_active`, `username` o `email`, el backend rechazará la petición inmediatamente con **`422 Unprocessable Entity`**. El usuario no puede auto-asignarse privilegios ni cambiar su correo de forma directa sin flujo de verificación.
+> Si el cliente intenta enviar campos como `is_superuser`, `role_slugs`, `is_active`, `is_verified`, `username`, `email` o `notes`, el backend rechazará la petición inmediatamente con **`422 Unprocessable Entity`**. El usuario no puede auto-asignarse privilegios ni cambiar su correo de forma directa sin flujo de verificación.
 
 ---
 
@@ -179,7 +179,7 @@ Content-Type: application/json
 ---
 
 ### D. Subir Foto / Avatar a la Nube (Cloudinary) (`POST /api/core/media/upload?folder=avatars`)
-Sube una imagen física desde el navegador a la nube corporativa de Cloudinary, con optimización y compresión automática a formato WebP.
+Sube una imagen física desde el navegador a la nube corporativa de Cloudinary, con optimización y entrega automática en el formato más eficiente compatible con el navegador (habitualmente WebP).
 
 ```http
 POST /api/core/media/upload?folder=avatars
@@ -209,8 +209,8 @@ Content-Type: multipart/form-data
 
 ### E. Eliminar Mi Avatar (`DELETE /api/auth/me/avatar`)
 Permite al usuario quitar su foto de perfil. El backend se encarga de:
-1. Eliminar físicamente el archivo en Cloudinary (cero basura residual).
-2. Resetear `avatar_url` a `null` en la base de datos.
+1. Intentar eliminar el archivo en Cloudinary a partir de `avatar_url` (borrado best-effort).
+2. Resetear `avatar_url` a `null` en la base de datos **aunque Cloudinary no confirme** el borrado.
 3. Retornar el perfil actualizado para que el frontend muestre el avatar por defecto con las iniciales (`p-avatar`).
 
 ```http

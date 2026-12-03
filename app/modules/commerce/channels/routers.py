@@ -81,7 +81,7 @@ def get_channel(
     service = SalesChannelService(session)
     channel = service.get_by_id(id)
     if not channel:
-        raise NotFoundException(detail="Sales Channel not found")
+        raise NotFoundException(detail="Canal de venta no encontrado")
     return channel
 
 
@@ -100,7 +100,7 @@ def update_channel(
     service = SalesChannelService(session)
     channel = service.update(id, data.model_dump(exclude_unset=True))
     if not channel:
-        raise NotFoundException(detail="Sales Channel not found")
+        raise NotFoundException(detail="Canal de venta no encontrado")
     return channel
 
 
@@ -118,5 +118,5 @@ def delete_channel(
     service = SalesChannelService(session)
     success = service.delete(id)
     if not success:
-        raise NotFoundException(detail="Sales Channel not found")
+        raise NotFoundException(detail="Canal de venta no encontrado")
     return {"ok": True}

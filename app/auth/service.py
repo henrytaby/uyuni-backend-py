@@ -68,33 +68,35 @@ class AuthService:
                 "$2b$12$2QldhwW8iLfBYmgRv30PT.LvIhDHP7E6cFqrHEyhjkDckn65FohGK",
             )
 
-            # Log the attack/failed attempt
-            log = UserLogLogin(
-                user_id=None,
-                username=form_data.username,
-                ip_address=ip_address,
-                host_info=user_agent,
-                is_successful=False,
+            self._log_failed_login_attempt(
+                None, form_data.username, ip_address, user_agent
             )
-            self.session.add(log)
-            self.session.commit()
-
             self._raise_invalid_credentials()
 
-        # 1. Check Lockout
+        # 1. Inactive accounts are rejected with a generic credentials error
+        if not user_obj.is_active:
+            # Enmascarar el estado de la cuenta: mismo costo de verificación
+            # que la ruta de contraseña incorrecta (evita enumeración por timing).
+            utils.verify_password(form_data.password, user_obj.password_hash)
+            self._log_failed_login_attempt(
+                user_obj.id, user_obj.username, ip_address, user_agent
+            )
+            self._raise_invalid_credentials()
+
+        # 2. Check Lockout
         self._check_account_lockout(user_obj)
 
-        # 2. Verify Password
+        # 3. Verify Password
         if not utils.verify_password(form_data.password, user_obj.password_hash):
             self._handle_failed_login(user_obj, ip_address, user_agent)
             self._raise_invalid_credentials()
 
-        # 3. Generate Tokens (Do this first to log them)
+        # 4. Generate Tokens (Do this first to log them)
         access_token, refresh_token, access_token_expires = self._create_tokens(
             user_obj
         )
 
-        # 4. Success (Log with token info)
+        # 5. Success (Log with token info)
         self._handle_successful_login(
             user_obj,
             ip_address,
@@ -116,6 +118,25 @@ class AuthService:
             detail="Incorrect username or password",
             headers={"WWW-Authenticate": "Bearer"},
         )
+
+    def _log_failed_login_attempt(
+        self,
+        user_id: uuid.UUID | None,
+        username: str,
+        ip: str,
+        user_agent: str,
+    ) -> None:
+        """Persist a failed login attempt without exposing account state."""
+        self.session.add(
+            UserLogLogin(
+                user_id=user_id,
+                username=username,
+                ip_address=ip,
+                host_info=user_agent,
+                is_successful=False,
+            )
+        )
+        self.session.commit()
 
     def _check_account_lockout(self, user: User):
         """Verifies if the user is currently locked out."""
@@ -143,17 +164,7 @@ class AuthService:
             )
 
         self.session.add(user)
-
-        # Log failure
-        log = UserLogLogin(
-            user_id=user.id,
-            username=user.username,
-            ip_address=ip,
-            host_info=user_agent,
-            is_successful=False,
-        )
-        self.session.add(log)
-        self.session.commit()
+        self._log_failed_login_attempt(user.id, user.username, ip, user_agent)
 
     def _handle_successful_login(
         self, user: User, ip: str, user_agent: str, token: str, expiration: timedelta

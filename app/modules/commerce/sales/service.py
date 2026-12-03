@@ -6,6 +6,7 @@ from sqlmodel import Session, col, or_, select
 
 from app.core.exceptions import BadRequestException, NotFoundException
 from app.core.filters import BaseFilterParams, accent_insensitive_ilike
+from app.core.transactions import atomic
 from app.modules.commerce.batches.models import Batch
 from app.modules.commerce.constants import parse_search_int
 from app.modules.commerce.product_masters.models import ProductMaster
@@ -74,7 +75,7 @@ class SaleService:
         """Valida stock, mínimos y costos unitarios para una lista de ítems."""
         if not items_data:
             raise BadRequestException(
-                detail="A sale must contain at least one product item"
+                detail="Una venta debe contener al menos un producto."
             )
 
         prepared_items: list[dict[str, Any]] = []
@@ -86,7 +87,7 @@ class SaleService:
             product = self.session.get(Product, item_data.product_id)
             if not product:
                 raise NotFoundException(
-                    detail=f"Product with ID '{item_data.product_id}' not found"
+                    detail=f"Producto con ID '{item_data.product_id}' no encontrado"
                 )
 
             cumulative_qty = (
@@ -197,21 +198,21 @@ class SaleService:
         return batch_ids, round_ids
 
     def _sync_affected_batches_and_rounds(
-        self, batch_ids: set[UUID], round_ids: set[UUID]
+        self, batch_ids: set[UUID], round_ids: set[UUID], *, commit: bool = True
     ) -> None:
         if batch_ids:
             from app.modules.commerce.batches.service import BatchService
 
             batch_service = BatchService(self.session)
             for b_id in batch_ids:
-                batch_service.sync_financial_status(b_id)
+                batch_service.sync_financial_status(b_id, commit=commit)
 
         if round_ids:
             from app.modules.commerce.rounds.service import InvestmentRoundService
 
             round_service = InvestmentRoundService(self.session)
             for r_id in round_ids:
-                round_service.recalculate_round(r_id)
+                round_service.recalculate_round(r_id, commit=commit)
 
     def create(self, data: SaleCreate) -> Sale:
         # 1. Validation & Pre-computation phase
@@ -288,10 +289,15 @@ class SaleService:
             sale.id, prepared_items
         )
 
-        self.session.commit()
-        self.session.refresh(sale)
+        with atomic(
+            self.session,
+            "No se pudo registrar la venta por un conflicto de datos.",
+        ):
+            self._sync_affected_batches_and_rounds(
+                affected_batch_ids, affected_round_ids, commit=False
+            )
 
-        self._sync_affected_batches_and_rounds(affected_batch_ids, affected_round_ids)
+        self.session.refresh(sale)
         return sale
 
     @staticmethod
@@ -429,7 +435,7 @@ class SaleService:
             ]
             if not parsed_items:
                 raise BadRequestException(
-                    detail="A sale must contain at least one product item"
+                    detail="Una venta debe contener al menos un producto."
                 )
 
             existing_items = list(sale.items)
@@ -501,30 +507,40 @@ class SaleService:
             setattr(sale, key, value)
 
         self.session.add(sale)
-        self.session.commit()
-        self.session.refresh(sale)
+        with atomic(
+            self.session,
+            "No se pudo actualizar la venta por un conflicto de datos.",
+        ):
+            self._sync_affected_batches_and_rounds(
+                affected_batch_ids, affected_round_ids, commit=False
+            )
 
-        self._sync_affected_batches_and_rounds(affected_batch_ids, affected_round_ids)
+        self.session.refresh(sale)
         return sale
 
     def delete(self, id: UUID) -> bool:
-        sale = self.repository.get_by_id(id)
+        sale = self.repository.get_by_id_for_update(id)
         if not sale:
             return False
 
-        existing_items = list(sale.items)
-        affected_batch_ids, affected_round_ids = self._restore_items_stock(
-            existing_items
-        )
-        for item in existing_items:
-            self.session.delete(item)
-        self.session.flush()
-        self.session.expire(sale, ["items"])
+        with atomic(
+            self.session,
+            "No se puede eliminar la venta porque tiene registros dependientes "
+            "asociados.",
+        ):
+            existing_items = list(sale.items)
+            affected_batch_ids, affected_round_ids = self._restore_items_stock(
+                existing_items
+            )
+            for item in existing_items:
+                self.session.delete(item)
+            self.session.flush()
+            self.session.expire(sale, ["items"])
 
-        self.session.delete(sale)
-        self.session.commit()
-
-        self._sync_affected_batches_and_rounds(affected_batch_ids, affected_round_ids)
+            self.session.delete(sale)
+            self._sync_affected_batches_and_rounds(
+                affected_batch_ids, affected_round_ids, commit=False
+            )
         return True
 
     def count(

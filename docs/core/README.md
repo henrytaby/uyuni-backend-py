@@ -13,19 +13,22 @@ El dominio `core` resuelve los siguientes desafíos arquitecturales de nivel emp
 3. **Auditoría de Inicios de Sesión (Login History):** Trazabilidad exhaustiva de cada intento de acceso (`user_log_login`) registrando dirección IP, agente de usuario/dispositivo, fecha/hora y estado (éxito o fallo), sin exponer credenciales sensibles.
 4. **Catálogos Dinámicos de Sistema:** Exposición de proveedores de datos (`CoreRolesProvider`) para alimentar selectores y combos en el frontend de forma instantánea (`GET /api/catalogs/roles` y `/api/catalogs/bulk`).
 5. **Manifiestos Descentralizados:** Sincronización idempotente de grupos, módulos y rutas en el arranque del servidor sin requerir scripts SQL manuales.
+6. **Borrado Seguro de Assets (Outbox):** Cola persistente (`pending_asset_deletion`) para eliminar imágenes de Cloudinary sin acoplar la disponibilidad del proveedor externo a la transacción de negocio.
+7. **Gestión de Media:** Subida genérica de imágenes a Cloudinary (`POST /api/core/media/upload`) para avatares, productos, categorías y archivos generales.
 
 ---
 
 ## 📚 Índice de la Documentación
 
-La documentación se encuentra organizada en 4 volúmenes especializados:
+La documentación se encuentra organizada en 5 volúmenes especializados:
 
 | Documento | Audiencia | Contenido Principal |
 | :--- | :--- | :--- |
 | **[01. Arquitectura y Seguridad](./01_ARCHITECTURE.md)** | Arquitectos, Tech Leads, Backend Devs | Patrón DDD-Lite, flujo de autenticación, ciclo de vida de usuarios, validaciones y sincronización de permisos. |
-| **[02. Diccionario de Base de Datos](./02_DATABASE_DICTIONARY.md)** | DBAs, Fullstack Devs, Auditores | Diagrama Entidad-Relación (ERD) en estricto singular y descripción de las 7 tablas de identidad y seguridad. |
+| **[02. Diccionario de Base de Datos](./02_DATABASE_DICTIONARY.md)** | DBAs, Fullstack Devs, Auditores | Diagrama Entidad-Relación (ERD) en estricto singular y diccionario de identidad, RBAC, auditoría, navegación y cola de borrado de assets. |
 | **[03. Guía de Integración Frontend (Usuarios)](./03_FRONTEND_INTEGRATION_GUIDE.md)** | Frontend Devs (Angular, PrimeNG) | Arquitectura de UI con pestañas (`p-tabs`), contratos TypeScript, consumo de endpoints REST de administración (`/api/core/users`). |
 | **[04. Guía de Integración Frontend (Mi Perfil)](./04_SELF_SERVICE_PROFILE_GUIDE.md)** | Frontend Devs (Angular, PrimeNG) | Endpoints de autoservicio (`/api/auth/me`), cambio de contraseña (`change-password`), contratos TypeScript y diseño de tarjetas. |
+| **[05. Borrado de Assets en Cloudinary](./05_ASSET_DELETION_GUIDE.md)** | Backend Devs, DevOps, Frontend Devs | Patrón Outbox (`pending_asset_deletion`), configuración de Cloudinary, script de reintentos, monitoreo y comportamiento esperado en la UI. |
 
 ---
 
@@ -36,12 +39,15 @@ El dominio Core está ubicado en `app/modules/core/`:
 ```text
 app/modules/core/
 ├── __init__.py         # Inicialización e importación de proveedores de catálogo
-├── constants.py        # Slugs de módulos Core (USERS = "users")
+├── constants.py        # Slug RBAC del módulo (USERS = "users")
 ├── manifest.py         # Manifiesto declarativo (Grupo: Configuración, Módulo: Usuarios)
 ├── routers.py          # Enrutador agregador unificado (/api/core)
 ├── catalogs/           # Proveedores de catálogos dinámicos
 │   ├── __init__.py     # Registro de "roles" y "core_roles" en global_registry
-│   └── providers.py    # CoreRolesProvider (SELECT slug, name, icon FROM role)
+│   └── providers.py    # CoreRolesProvider (slug, name, icon, description)
+├── media/              # Submódulo de subida de imágenes
+│   ├── routers.py      # POST /api/core/media/upload
+│   └── schemas.py      # MediaUploadResponse
 └── users/              # Submódulo transaccional de usuarios
     ├── __init__.py
     ├── models.py       # (Entidades importadas de app.models.user)
@@ -49,6 +55,14 @@ app/modules/core/
     ├── repository.py   # UserRepository con selectinload para carga optimizada de roles
     ├── service.py      # UserService (validaciones, hashing bcrypt, roles y logs de login)
     └── routers.py      # Endpoints REST (/api/core/users)
+```
+
+Servicios de infraestructura Core reutilizados por otros dominios (fuera de `app/modules/core/`):
+
+```text
+app/core/storage/asset_deletion.py      # Outbox de borrado de assets en Cloudinary
+app/models/pending_asset_deletion.py    # Modelo de la cola (tabla pending_asset_deletion)
+scripts/process_asset_deletions.py      # Worker de reintentos para cron/job programado
 ```
 
 ---
@@ -67,7 +81,7 @@ En el frontend de gestión (Angular), el módulo Core se ubica bajo el grupo **C
 
 - **Framework:** FastAPI con Python 3.14.6
 - **Modelado / ORM:** SQLModel (SQLAlchemy 2.0 + Pydantic v2)
-- **Base de Datos:** PostgreSQL en producción (`fastapi_product`), SQLite en memoria para tests
+- **Base de Datos:** PostgreSQL en producción (`DATABASE_URL`), SQLite en memoria para tests
 - **Hashing de Contraseñas:** Bcrypt con salting automático
 - **Carga Eager:** `selectinload` de SQLAlchemy para resolver relaciones `User -> UserRole -> Role` en una sola consulta
 - **Estándar de Nombres:** **Singular Table Naming Convention** (`user`, `role`, `user_role`, `user_log_login`, `role_module`, `module_group`, `module`)

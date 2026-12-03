@@ -81,7 +81,7 @@ def get_category(
     service = CategoryService(session)
     category = service.get_by_id(id)
     if not category:
-        raise NotFoundException(detail="Category not found")
+        raise NotFoundException(detail="Categoría no encontrada")
     return category
 
 
@@ -100,7 +100,7 @@ def update_category(
     service = CategoryService(session)
     category = service.update(id, data.model_dump(exclude_unset=True))
     if not category:
-        raise NotFoundException(detail="Category not found")
+        raise NotFoundException(detail="Categoría no encontrada")
     return category
 
 
@@ -117,5 +117,5 @@ def delete_category(
 ):
     service = CategoryService(session)
     if not service.delete(id):
-        raise NotFoundException(detail="Category not found")
-    return {"message": "Category deleted successfully"}
+        raise NotFoundException(detail="Categoría no encontrada")
+    return {"message": "Categoría eliminada correctamente"}

@@ -110,7 +110,7 @@ def get_batch(
     service = BatchService(session)
     batch = service.get_by_id(id)
     if not batch:
-        raise NotFoundException(detail="Batch not found")
+        raise NotFoundException(detail="Lote no encontrado")
     return batch
 
 
@@ -128,7 +128,7 @@ def get_batch_metrics(
     service = BatchService(session)
     metrics = service.get_batch_metrics(id)
     if not metrics:
-        raise NotFoundException(detail="Batch not found")
+        raise NotFoundException(detail="Lote no encontrado")
     return metrics
 
 
@@ -147,7 +147,7 @@ def update_batch(
     service = BatchService(session)
     batch = service.update(id, data.model_dump(exclude_unset=True))
     if not batch:
-        raise NotFoundException(detail="Batch not found")
+        raise NotFoundException(detail="Lote no encontrado")
     return batch
 
 
@@ -164,8 +164,8 @@ def delete_batch(
 ):
     service = BatchService(session)
     if not service.delete(id):
-        raise NotFoundException(detail="Batch not found")
-    return {"message": "Batch deleted successfully"}
+        raise NotFoundException(detail="Lote no encontrado")
+    return {"message": "Lote eliminado correctamente"}
 
 
 @router.post("/{id}/recalculate", response_model=BatchRead)
@@ -190,7 +190,7 @@ def recalculate_batch(
         id, revalue_sales=revalue_sales, force_product_counts=force_product_counts
     )
     if not batch:
-        raise NotFoundException(detail="Batch not found")
+        raise NotFoundException(detail="Lote no encontrado")
     return batch
 
 
@@ -217,5 +217,5 @@ def allocate_relative_costs(
         id, basis=basis, revalue_sales=revalue_sales
     )
     if not batch:
-        raise NotFoundException(detail="Batch not found")
+        raise NotFoundException(detail="Lote no encontrado")
     return batch

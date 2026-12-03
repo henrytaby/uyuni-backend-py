@@ -6,6 +6,7 @@ from sqlmodel.pool import StaticPool
 from app.core.db import get_session
 from app.core.filters import register_sqlite_unaccent
 from app.main import app
+from app.models.pending_asset_deletion import PendingAssetDeletion  # noqa: F401
 from app.modules.commerce.batches.models import Batch  # noqa: F401
 from app.modules.commerce.categories.models import Category  # noqa: F401
 from app.modules.commerce.channels.models import SalesChannel  # noqa: F401

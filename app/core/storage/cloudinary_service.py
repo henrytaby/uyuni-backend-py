@@ -81,7 +81,7 @@ class CloudinaryService:
         except Exception as exc:
             logger.error("cloudinary_upload_failed", error=str(exc))
             raise InternalServerErrorException(
-                detail=f"Error al subir imagen a Cloudinary: {str(exc)}"
+                detail="No se pudo subir la imagen. Inténtalo de nuevo más tarde."
             ) from exc
 
     def extract_public_id_from_url(self, url: str | None) -> str | None:

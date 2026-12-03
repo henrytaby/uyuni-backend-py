@@ -193,7 +193,7 @@ Representa una caja, palet o lote de liquidación cerrado importado desde EEUU.
 | `id` | `UUID` | No | UUIDv7 | PK, Index | Identificador único universal. |
 | `code` | `VARCHAR(50)` | No | — | Unique, Index | Código de caja (ej: `DIGITAL`, `ATAUD-01`, `AMAZON-NEXT`). |
 | `name` | `VARCHAR(150)` | No | — | — | Nombre visible de la caja. |
-| `investment_round_id`| `UUID` | Sí | `NULL` | FK -> `commerce_investment_round.id` | Ronda financiera que fondeó la compra. |
+| `investment_round_id`| `UUID` | No | — | FK -> `commerce_investment_round.id` | Ronda financiera que fondeó la compra (obligatoria). |
 | `provider` | `VARCHAR(150)` | Sí | `NULL` | — | Proveedor o liquidador de origen (ej: Quicklotz, Direct Liquidation). |
 | `batch_type` | `VARCHAR(150)` | Sí | `NULL` | — | Tipo de contenido (ej: `Electrónicos Pequeños`, `Ataúd Mixto`). |
 | `costing_method` | `VARCHAR(50)` | No | `'WEIGHTED_RETAIL'` | — | Método de costeo: `WEIGHTED_RETAIL` (Prorrateo ponderado), `SPECIFIC_ITEM` (Costo real por ítem), `FLAT_AVERAGE` (Promedio plano). |
@@ -376,6 +376,8 @@ Almacena las referencias, metadatos y enlaces de Cloudinary para la galería de 
 | `is_cover` | `BOOLEAN` | No | `false` | Index | ¿Es la fotografía de portada oficial del producto? |
 | `is_public` | `BOOLEAN` | No | `false` | Index | ¿Visible en el catálogo público de clientes? Default de columna: `false`. La subida de galería de la ficha maestra fuerza `true` para `CATALOG` y `false` para `REAL`/`MARKETING`/`BANNER`; las fotos de almacén pueden publicarse luego con `PATCH`. |
 | `sort_order` | `INTEGER` | No | `0` | Index | Posición de secuencia para galerías y carruseles (1, 2, 3...). |
+
+> **Borrado físico en Cloudinary:** al eliminar una imagen, el `public_id` se encola en la tabla core `pending_asset_deletion` dentro de la misma transacción. El asset se borra de Cloudinary de forma inmediata best-effort y se reintenta con `scripts/process_asset_deletions.py`. Ver [`docs/core/05_ASSET_DELETION_GUIDE.md`](../core/05_ASSET_DELETION_GUIDE.md).
 
 ---
 

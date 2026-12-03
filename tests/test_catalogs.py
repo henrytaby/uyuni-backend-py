@@ -65,7 +65,7 @@ def test_get_dynamic_categories_catalog_success(
 def test_get_catalog_not_found(client: TestClient, superuser_token_headers: dict):
     response = client.get("/api/catalogs/no_existe", headers=superuser_token_headers)
     assert response.status_code == 404
-    assert response.json()["detail"] == "Catalog 'no_existe' not found"
+    assert response.json()["detail"] == "Catálogo 'no_existe' no encontrado"
 
 
 def test_get_catalog_unauthorized(client: TestClient):
@@ -108,7 +108,7 @@ def test_post_bulk_catalogs_not_found(
         "/api/catalogs/bulk", json=payload, headers=superuser_token_headers
     )
     assert response.status_code == 404
-    assert response.json()["detail"] == "Catalog 'no_existe' not found"
+    assert response.json()["detail"] == "Catálogo 'no_existe' no encontrado"
 
 
 def test_post_bulk_catalogs_unauthorized(client: TestClient):

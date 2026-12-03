@@ -10,6 +10,7 @@ Esta carpeta contiene la documentación del proyecto FastAPI actual (legacy):
   - `UBUNTU_VPS_DEPLOYMENT_GUIDE.md` (Guía de instalación y despliegue tradicional en VPS Ubuntu)
 - `COMMERCE_MODULE_GUIDE.md` (y suite completa en [`docs/commerce/`](./commerce/README.md))
 - `CORE_MODULE_GUIDE.md` (y suite completa en [`docs/core/`](./core/README.md))
+- **[`core/05_ASSET_DELETION_GUIDE.md`](./core/05_ASSET_DELETION_GUIDE.md)**: borrado de assets en Cloudinary mediante Outbox (`pending_asset_deletion`), configuración, reintentos y comportamiento para frontend.
 - `RBAC_GUIDE.md`, `AUTHENTICATION_GUIDE.md`, `ALEMBIC_GUIDE.md`, `AUDIT_GUIDE.md`
 - `QUERY_SYSTEM_GUIDE.md`
 - `DEVELOPER_GUIDE.md`, `EXCEPTION_HANDLING_GUIDE.md`, `FRONTEND_AUTH_GUIDE.md`

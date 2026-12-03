@@ -184,7 +184,12 @@ def call_llm(
             "u ORCAROUTER_API_KEY en .env."
         )
 
+    logger.warning(
+        "LLM providers failed",
+        providers=provider_queue,
+        errors=errors_encountered,
+    )
     raise InternalServerErrorException(
-        "No se pudo completar la consulta con los proveedores configurados. "
-        + " | ".join(errors_encountered)
+        "No se pudo completar la consulta con el proveedor de IA. "
+        "Inténtalo de nuevo más tarde."
     )

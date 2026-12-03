@@ -88,7 +88,7 @@ def get_round(
     service = InvestmentRoundService(session)
     round_obj = service.get_by_id(id)
     if not round_obj:
-        raise NotFoundException(detail="Investment round not found")
+        raise NotFoundException(detail="Ronda de inversión no encontrada")
     return round_obj
 
 
@@ -107,7 +107,7 @@ def update_round(
     service = InvestmentRoundService(session)
     round_obj = service.update(id, data.model_dump(exclude_unset=True))
     if not round_obj:
-        raise NotFoundException(detail="Investment round not found")
+        raise NotFoundException(detail="Ronda de inversión no encontrada")
     return round_obj
 
 
@@ -124,8 +124,8 @@ def delete_round(
 ):
     service = InvestmentRoundService(session)
     if not service.delete(id):
-        raise NotFoundException(detail="Investment round not found")
-    return {"message": "Investment round deleted successfully"}
+        raise NotFoundException(detail="Ronda de inversión no encontrada")
+    return {"message": "Ronda de inversión eliminada correctamente"}
 
 
 @router.get("/{id}/metrics", response_model=InvestmentRoundMetricsRead)
@@ -142,7 +142,7 @@ def get_round_metrics(
     service = InvestmentRoundService(session)
     metrics = service.get_round_metrics(id)
     if not metrics:
-        raise NotFoundException(detail="Investment round not found")
+        raise NotFoundException(detail="Ronda de inversión no encontrada")
     return metrics
 
 
@@ -160,5 +160,5 @@ def recalculate_round(
     service = InvestmentRoundService(session)
     round_obj = service.recalculate_round(id)
     if not round_obj:
-        raise NotFoundException(detail="Investment round not found")
+        raise NotFoundException(detail="Ronda de inversión no encontrada")
     return round_obj

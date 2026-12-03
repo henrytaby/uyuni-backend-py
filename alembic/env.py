@@ -3,14 +3,10 @@ from logging.config import fileConfig
 from sqlalchemy import engine_from_config, pool
 from sqlmodel import SQLModel
 
-from alembic import context
-
-# Import settings
-from app.core.config import settings
-
 # Import all models so SQLModel.metadata is populated
 import app.models.audit  # noqa: F401
 import app.models.module  # noqa: F401
+import app.models.pending_asset_deletion  # noqa: F401
 import app.models.role  # noqa: F401
 import app.models.user  # noqa: F401
 import app.modules.commerce.batches.models  # noqa: F401
@@ -22,6 +18,10 @@ import app.modules.commerce.rounds.models  # noqa: F401
 import app.modules.commerce.sales.models  # noqa: F401
 import app.modules.commerce.storage_locations.models  # noqa: F401
 import app.modules.tasks.models  # noqa: F401
+from alembic import context
+
+# Import settings
+from app.core.config import settings
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.

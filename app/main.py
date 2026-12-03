@@ -8,6 +8,7 @@ from typing import Any, cast
 import structlog
 import uvicorn
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.openapi.docs import get_redoc_html
@@ -33,6 +34,8 @@ from app.core.handlers import (
     internal_server_error_handler,
     not_found_exception_handler,
     unauthorized_exception_handler,
+    unhandled_exception_handler,
+    validation_exception_handler,
 )
 from app.core.logging import configure_logging
 from app.core.manifests import global_manifest_registry
@@ -186,12 +189,14 @@ app.add_middleware(GZipMiddleware, minimum_size=1000)
 @app.middleware("http")
 async def logging_middleware(request: Request, call_next: Callable[[Request], Any]):
     request_id = str(uuid.uuid4())
+    request.state.request_id = request_id
     structlog.contextvars.clear_contextvars()
     structlog.contextvars.bind_contextvars(request_id=request_id)
 
     start_time = time.time()
     response = await call_next(request)
     duration = time.time() - start_time
+    response.headers["X-Request-ID"] = request_id
 
     # Log Filtering Logic
     should_log = settings.ENABLE_ACCESS_LOGS
@@ -226,6 +231,8 @@ app.add_exception_handler(UnauthorizedException, unauthorized_exception_handler)
 app.add_exception_handler(ForbiddenException, forbidden_exception_handler)  # type: ignore
 app.add_exception_handler(InternalServerErrorException, internal_server_error_handler)  # type: ignore
 app.add_exception_handler(IntegrityError, integrity_error_handler)  # type: ignore
+app.add_exception_handler(RequestValidationError, validation_exception_handler)  # type: ignore
+app.add_exception_handler(Exception, unhandled_exception_handler)  # type: ignore
 
 
 @app.get("/")

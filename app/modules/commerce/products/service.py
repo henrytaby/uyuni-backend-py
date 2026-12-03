@@ -1,10 +1,12 @@
 from typing import Any, Mapping, Sequence
 from uuid import UUID
 
-from sqlmodel import Session, col, select
+from sqlmodel import Session, col, func, select
 
-from app.core.exceptions import NotFoundException
+from app.core.exceptions import BadRequestException, NotFoundException
 from app.core.filters import BaseFilterParams
+from app.core.storage.asset_deletion import AssetDeletionService
+from app.core.transactions import atomic
 from app.modules.commerce.product_masters.models import (
     ProductMaster,
     ProductMasterImage,
@@ -31,11 +33,17 @@ class ProductService:
         # Calculate available quantity and commercial status automatically
         data.recompute_stock_and_status()
 
-        created = self.repository.create(data)
-        if created.batch_id:
-            from app.modules.commerce.batches.service import BatchService
+        with atomic(
+            self.session,
+            "No se pudo crear el producto por un conflicto de datos.",
+        ):
+            created = self.repository.create(data, commit=False)
+            if created.batch_id:
+                from app.modules.commerce.batches.service import BatchService
 
-            BatchService(self.session).recalculate_from_products(created.batch_id)
+                BatchService(self.session).recalculate_from_products(
+                    created.batch_id, commit=False
+                )
 
         return created
 
@@ -129,31 +137,72 @@ class ProductService:
         # Recalculate available stock and status
         product.recompute_stock_and_status()
 
-        self.session.add(product)
-        self.session.commit()
-        self.session.refresh(product)
-
-        # Recalculate affected batches
         from app.modules.commerce.batches.service import BatchService
 
         batch_service = BatchService(self.session)
-        if product.batch_id:
-            batch_service.recalculate_from_products(product.batch_id)
-        if old_batch_id and old_batch_id != product.batch_id:
-            batch_service.recalculate_from_products(old_batch_id)
+        with atomic(
+            self.session,
+            "No se pudo actualizar el producto por un conflicto de datos.",
+        ):
+            self.session.add(product)
+            if product.batch_id:
+                batch_service.recalculate_from_products(product.batch_id, commit=False)
+            if old_batch_id and old_batch_id != product.batch_id:
+                batch_service.recalculate_from_products(old_batch_id, commit=False)
 
+        self.session.refresh(product)
         return product
 
     def delete(self, id: UUID) -> bool:
-        product = self.repository.get_by_id(id)
+        product = self.repository.get_by_id_for_update(id)
         if not product:
             return False
-        batch_id = product.batch_id
-        success = self.repository.delete(id)
-        if success and batch_id:
-            from app.modules.commerce.batches.service import BatchService
 
-            BatchService(self.session).recalculate_from_products(batch_id)
+        from app.modules.commerce.sales.models import SaleItem
+
+        sales_count = self.session.exec(
+            select(func.count(col(SaleItem.id))).where(SaleItem.product_id == id)
+        ).one()
+
+        if sales_count > 0:
+            raise BadRequestException(
+                detail=(
+                    f"No se puede eliminar el producto porque tiene "
+                    f"{sales_count} venta(s) registrada(s). "
+                    "Elimine las ventas asociadas primero."
+                )
+            )
+        if product.sold_quantity > 0:
+            raise BadRequestException(
+                detail=(
+                    "No se puede eliminar el producto porque registra "
+                    f"{product.sold_quantity} unidad(es) vendida(s)."
+                )
+            )
+
+        images = self.session.exec(
+            select(ProductMasterImage).where(ProductMasterImage.product_id == id)
+        ).all()
+        public_ids = [img.public_id for img in images if img.public_id]
+
+        batch_id = product.batch_id
+        with atomic(
+            self.session,
+            "No se puede eliminar el producto porque tiene registros "
+            "dependientes asociados.",
+        ):
+            success = self.repository.delete(id, commit=False)
+            if success and batch_id:
+                from app.modules.commerce.batches.service import BatchService
+
+                BatchService(self.session).recalculate_from_products(
+                    batch_id, commit=False
+                )
+            if success:
+                AssetDeletionService(self.session).enqueue(
+                    public_ids, reason="product_deleted"
+                )
+
         return success
 
     def count(
@@ -261,18 +310,17 @@ class ProductService:
             )
         ).all()
 
-        from app.core.storage.cloudinary_service import cloudinary_service
-
         deleted_count = 0
+        public_ids: list[str] = []
         for img in imgs:
             if img.public_id:
-                try:
-                    cloudinary_service.delete_image(img.public_id)
-                except Exception:
-                    pass
+                public_ids.append(img.public_id)
             self.session.delete(img)
             deleted_count += 1
 
+        AssetDeletionService(self.session).enqueue(
+            public_ids, reason="product_image_deleted"
+        )
         self.session.commit()
         return deleted_count
 

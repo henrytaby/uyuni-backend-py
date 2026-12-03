@@ -1,6 +1,7 @@
 import uuid
 from functools import lru_cache
 from typing import Any, Mapping, Optional, Sequence, Type
+from typing import cast as typing_cast
 
 from sqlalchemy import String, cast
 from sqlalchemy import inspect as sa_inspect
@@ -166,13 +167,29 @@ class BaseRepository[ModelType: SQLModel]:
     def get_by_id(self, id: uuid.UUID | int) -> Optional[ModelType]:
         return self.session.get(self.model, id)
 
-    def create(self, obj: ModelType) -> ModelType:
+    def _select_for_update_statement(self, id: uuid.UUID | int) -> Any:
+        id_column = _get_model_columns(self.model)["id"]
+        return select(self.model).where(id_column == id).with_for_update()
+
+    def get_by_id_for_update(self, id: uuid.UUID | int) -> Optional[ModelType]:
+        """Bloquea la fila para evitar carreras entre validación y borrado."""
+        return typing_cast(
+            Optional[ModelType],
+            self.session.exec(self._select_for_update_statement(id)).one_or_none(),
+        )
+
+    def create(self, obj: ModelType, *, commit: bool = True) -> ModelType:
         self.session.add(obj)
-        self.session.commit()
-        self.session.refresh(obj)
+        if commit:
+            self.session.commit()
+            self.session.refresh(obj)
+        else:
+            self.session.flush()
         return obj
 
-    def update(self, id: uuid.UUID | int, obj_data: dict) -> Optional[ModelType]:
+    def update(
+        self, id: uuid.UUID | int, obj_data: dict, *, commit: bool = True
+    ) -> Optional[ModelType]:
         db_obj = self.get_by_id(id)
         if not db_obj:
             return None
@@ -181,15 +198,21 @@ class BaseRepository[ModelType: SQLModel]:
             setattr(db_obj, key, value)
 
         self.session.add(db_obj)
-        self.session.commit()
-        self.session.refresh(db_obj)
+        if commit:
+            self.session.commit()
+            self.session.refresh(db_obj)
+        else:
+            self.session.flush()
         return db_obj
 
-    def delete(self, id: uuid.UUID | int) -> bool:
+    def delete(self, id: uuid.UUID | int, *, commit: bool = True) -> bool:
         db_obj = self.get_by_id(id)
         if not db_obj:
             return False
 
         self.session.delete(db_obj)
-        self.session.commit()
+        if commit:
+            self.session.commit()
+        else:
+            self.session.flush()
         return True

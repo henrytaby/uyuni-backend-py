@@ -31,7 +31,7 @@ Se renombraron los endpoints para seguir el estándar de la industria (Auth0/OID
 | Profile | `/api/auth/users/me/` | **`/api/auth/me`** |
 | Refresh | `/api/auth/token/refresh` | **`/api/auth/refresh`** |
 
-> **Nota**: No existe un endpoint público `POST /api/auth/register`. La creación de usuarios se realiza a través del submódulo `core/users/` expuesto en `POST /api/core/users/` (protegido con `PermissionChecker(module_slug=CoreModuleSlug.USERS)`), accesible solo a usuarios con el permiso `CREATE` en el módulo `core_users`.
+> **Nota**: No existe un endpoint público `POST /api/auth/register`. La creación de usuarios se realiza a través del submódulo `core/users/` expuesto en `POST /api/core/users/` (protegido con `PermissionChecker(module_slug=CoreModuleSlug.USERS)`), accesible solo a usuarios con el permiso `CREATE` en el módulo `users`.
 
 ### ✅ C. Protección de Bases de Datos
 *   Se agregaron campos a la tabla `User` (`failed_login_attempts`, `locked_until`, `last_login_at`).

@@ -6,11 +6,13 @@ import bcrypt
 import jwt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
+from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
 
 from app.core.config import settings
 from app.core.db import SessionDep
-from app.models.user import User, UserRevokedToken
+from app.models.role import Role, RoleModule
+from app.models.user import User, UserRevokedToken, UserRole
 
 SECRET_KEY: str = settings.SECRET_KEY
 ALGORITHM: str = settings.ALGORITHM
@@ -44,7 +46,7 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
 def authenticate_user(db: Session, username: str, password: str) -> User | None:
     """Authenticate a user by username and password."""
     user = get_user(db, username)
-    if not user:
+    if not user or not user.is_active:
         return None
     if not verify_password(password, user.password_hash):
         return None
@@ -54,6 +56,25 @@ def authenticate_user(db: Session, username: str, password: str) -> User | None:
 def get_user(db: Session, username: str) -> User | None:
     """Retrieve a user by username from the database."""
     query = select(User).where(User.username == username)
+    return db.exec(query).first()
+
+
+def get_user_with_permissions(db: Session, username: str) -> User | None:
+    """Retrieve a user with RBAC relationships eagerly loaded.
+
+    PermissionChecker traverses user_roles -> role -> role_modules -> module on
+    every protected request. Eager loading avoids N+1 queries during auth.
+    """
+    query = (
+        select(User)
+        .where(User.username == username)
+        .options(
+            selectinload(User.user_roles)  # type: ignore[arg-type]
+            .selectinload(UserRole.role)  # type: ignore[arg-type]
+            .selectinload(Role.role_modules)  # type: ignore[arg-type]
+            .selectinload(RoleModule.module)  # type: ignore[arg-type]
+        )
+    )
     return db.exec(query).first()
 
 
@@ -108,7 +129,7 @@ def get_current_user(db: SessionDep, token: str = Depends(oauth2_scheme)) -> Use
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Token has been revoked"
         )
 
-    user = get_user(db, username)
-    if user is None:
+    user = get_user_with_permissions(db, username)
+    if user is None or not user.is_active:
         raise credentials_exception
     return user

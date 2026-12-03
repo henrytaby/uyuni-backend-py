@@ -10,7 +10,9 @@ from sqlmodel import Session, col, func, or_, select
 
 from app.core.exceptions import BadRequestException, NotFoundException
 from app.core.filters import BaseFilterParams
+from app.core.storage.asset_deletion import AssetDeletionService
 from app.core.storage.cloudinary_service import cloudinary_service
+from app.core.transactions import atomic
 from app.modules.commerce.product_masters.link_utils import (
     detect_portal,
     resolve_video_embed,
@@ -108,49 +110,49 @@ class ProductMasterService:
                     f"({existing_code.name})"
                 )
 
-        created = self.repository.create(data)
-
-        # Registrar enlace primario de referencia inicial si vino en creación
-        if initial_external_url and initial_external_url.strip():
-            url_clean = initial_external_url.strip()
-            portal, label = detect_portal(url_clean)
-            link = ProductMasterExternalLink(
-                product_master_id=created.id,
-                url=url_clean,
-                portal=portal,
-                label=label,
-                link_type="REFERENCE",
-                is_primary=True,
-                is_public=True,
-                sort_order=1,
-            )
-            self.session.add(link)
-
-        # Si se especificó initial_marketplace_url, registrar como enlace de marketplace
-        if initial_marketplace_url and initial_marketplace_url.strip():
-            mkt_clean = initial_marketplace_url.strip()
-            portal, label = detect_portal(mkt_clean)
-            mkt_label = label if label != "Sitio Oficial" else "Facebook Marketplace"
-            mkt_link = ProductMasterExternalLink(
-                product_master_id=created.id,
-                url=mkt_clean,
-                portal=portal,
-                label=mkt_label,
-                link_type="MARKETPLACE",
-                is_primary=True,
-                is_public=True,
-                sort_order=1,
-            )
-            self.session.add(mkt_link)
-            if not created.is_published_marketplace:
-                created.is_published_marketplace = True
-                self.session.add(created)
-
-        if (initial_external_url and initial_external_url.strip()) or (
-            initial_marketplace_url and initial_marketplace_url.strip()
+        with atomic(
+            self.session,
+            "No se pudo crear la ficha maestra por un conflicto de datos.",
         ):
-            self.session.commit()
-            self.session.refresh(created)
+            created = self.repository.create(data, commit=False)
+
+            # Registrar enlace primario de referencia inicial si vino en creación
+            if initial_external_url and initial_external_url.strip():
+                url_clean = initial_external_url.strip()
+                portal, label = detect_portal(url_clean)
+                link = ProductMasterExternalLink(
+                    product_master_id=created.id,
+                    url=url_clean,
+                    portal=portal,
+                    label=label,
+                    link_type="REFERENCE",
+                    is_primary=True,
+                    is_public=True,
+                    sort_order=1,
+                )
+                self.session.add(link)
+
+            # Si se especificó initial_marketplace_url, registrar enlace marketplace
+            if initial_marketplace_url and initial_marketplace_url.strip():
+                mkt_clean = initial_marketplace_url.strip()
+                portal, label = detect_portal(mkt_clean)
+                mkt_label = (
+                    label if label != "Sitio Oficial" else "Facebook Marketplace"
+                )
+                mkt_link = ProductMasterExternalLink(
+                    product_master_id=created.id,
+                    url=mkt_clean,
+                    portal=portal,
+                    label=mkt_label,
+                    link_type="MARKETPLACE",
+                    is_primary=True,
+                    is_public=True,
+                    sort_order=1,
+                )
+                self.session.add(mkt_link)
+                if not created.is_published_marketplace:
+                    created.is_published_marketplace = True
+                    self.session.add(created)
 
         return created
 
@@ -268,26 +270,67 @@ class ProductMasterService:
                         f"asignado a otra ficha maestra ({existing_c.name})"
                     )
 
-        updated = self.repository.update(id, data)
-        if updated and initial_url and initial_url.strip():
-            self.add_external_link(
-                id, url=initial_url.strip(), link_type="REFERENCE", is_primary=True
-            )
-        if updated and initial_mkt_url and initial_mkt_url.strip():
-            self.add_external_link(
-                id,
-                url=initial_mkt_url.strip(),
-                link_type="MARKETPLACE",
-                is_primary=True,
-            )
+        with atomic(
+            self.session,
+            "No se pudo actualizar la ficha maestra por un conflicto de datos.",
+        ):
+            updated = self.repository.update(id, data, commit=False)
+            if updated and initial_url and initial_url.strip():
+                self.add_external_link(
+                    id,
+                    url=initial_url.strip(),
+                    link_type="REFERENCE",
+                    is_primary=True,
+                    commit=False,
+                )
+            if updated and initial_mkt_url and initial_mkt_url.strip():
+                self.add_external_link(
+                    id,
+                    url=initial_mkt_url.strip(),
+                    link_type="MARKETPLACE",
+                    is_primary=True,
+                    commit=False,
+                )
         return updated
 
     def delete(self, id: UUID) -> bool:
-        images = self.get_images(id, include_all=True)
-        for img in images:
-            if img.public_id:
-                cloudinary_service.delete_image(img.public_id)
-        return self.repository.delete(id)
+        master = self.repository.get_by_id_for_update(id)
+        if not master:
+            return False
+
+        prods_count = self.session.exec(
+            select(func.count(col(Product.id))).where(Product.master_product_id == id)
+        ).one()
+
+        if prods_count > 0:
+            raise BadRequestException(
+                detail=(
+                    f"No se puede eliminar la ficha maestra "
+                    f"'#{master.item_number} - {master.name}' "
+                    f"porque tiene {prods_count} producto(s) asociado(s). "
+                    "Desvincule o elimine los productos primero."
+                )
+            )
+
+        master_label = f"#{master.item_number} - {master.name}"
+        public_ids = [
+            img.public_id
+            for img in self.get_images(id, include_all=True)
+            if img.public_id
+        ]
+
+        with atomic(
+            self.session,
+            f"No se puede eliminar la ficha maestra '{master_label}' porque "
+            "tiene registros dependientes asociados.",
+        ):
+            deleted = self.repository.delete(id, commit=False)
+            if deleted:
+                AssetDeletionService(self.session).enqueue(
+                    public_ids, reason="product_master_deleted"
+                )
+
+        return deleted
 
     def get_stock_summary(self, master_id: UUID) -> dict[str, int]:
         statement = select(
@@ -424,60 +467,96 @@ class ProductMasterService:
         has_cover = bool(existing_cover or master.cover_image_url)
 
         created_images: list[ProductImage] = []
+        uploaded_public_ids: list[str] = []
+        uploaded_results: list[dict[str, Any]] = []
 
-        for idx, f in enumerate(files_data):
-            current_order += 1
-            upload_res = cloudinary_service.upload_image(
-                file_bytes=f["content"],
-                filename=f["filename"],
-                folder=target_folder,
-            )
+        # 2.a Subida a Cloudinary fuera de la transacción de BD: las llamadas de
+        # red no deben mantener abierta la conexión ni bloqueos de fila.
+        try:
+            for f in files_data:
+                upload_res = cloudinary_service.upload_image(
+                    file_bytes=f["content"],
+                    filename=f["filename"],
+                    folder=target_folder,
+                )
+                uploaded_results.append(upload_res)
+                if upload_res.get("public_id"):
+                    uploaded_public_ids.append(upload_res["public_id"])
+        except Exception:
+            self._discard_uploaded_assets(uploaded_public_ids)
+            raise
 
-            make_cover = False
-            if is_cover and idx == 0 and norm_type == "CATALOG":
-                make_cover = True
-            elif not has_cover and idx == 0 and norm_type == "CATALOG":
-                make_cover = True
+        # 2.b Persistencia atómica de los registros ya subidos.
+        try:
+            with atomic(
+                self.session,
+                "No se pudieron registrar las imágenes por un conflicto de datos.",
+            ):
+                for idx, (f, upload_res) in enumerate(
+                    zip(files_data, uploaded_results, strict=True)
+                ):
+                    current_order += 1
+                    make_cover = False
+                    if is_cover and idx == 0 and norm_type == "CATALOG":
+                        make_cover = True
+                    elif not has_cover and idx == 0 and norm_type == "CATALOG":
+                        make_cover = True
 
-            if make_cover:
-                all_current_covers = self.session.exec(
-                    select(ProductImage).where(
-                        ProductImage.product_master_id == master_id,
-                        ProductImage.is_cover == True,  # noqa: E712
+                    if make_cover:
+                        all_current_covers = self.session.exec(
+                            select(ProductImage).where(
+                                ProductImage.product_master_id == master_id,
+                                ProductImage.is_cover == True,  # noqa: E712
+                            )
+                        ).all()
+                        for c in all_current_covers:
+                            c.is_cover = False
+                            self.session.add(c)
+
+                        master.cover_image_url = upload_res["url"]
+                        self.session.add(master)
+                        has_cover = True
+
+                    img = ProductImage(
+                        product_master_id=master.id,
+                        product_id=product_id,
+                        url=upload_res["url"],
+                        public_id=upload_res["public_id"],
+                        image_type=norm_type,
+                        title=f.get("title") or f["filename"],
+                        original_filename=f["filename"],
+                        file_size_bytes=upload_res.get("bytes"),
+                        width=upload_res.get("width"),
+                        height=upload_res.get("height"),
+                        format=upload_res.get("format"),
+                        is_cover=make_cover,
+                        is_public=img_is_public,
+                        sort_order=current_order,
                     )
-                ).all()
-                for c in all_current_covers:
-                    c.is_cover = False
-                    self.session.add(c)
+                    self.session.add(img)
+                    created_images.append(img)
+        except Exception:
+            self._discard_uploaded_assets(uploaded_public_ids)
+            raise
 
-                master.cover_image_url = upload_res["url"]
-                self.session.add(master)
-                has_cover = True
-
-            img = ProductImage(
-                product_master_id=master.id,
-                product_id=product_id,
-                url=upload_res["url"],
-                public_id=upload_res["public_id"],
-                image_type=norm_type,
-                title=f.get("title") or f["filename"],
-                original_filename=f["filename"],
-                file_size_bytes=upload_res.get("bytes"),
-                width=upload_res.get("width"),
-                height=upload_res.get("height"),
-                format=upload_res.get("format"),
-                is_cover=make_cover,
-                is_public=img_is_public,
-                sort_order=current_order,
-            )
-            self.session.add(img)
-            created_images.append(img)
-
-        self.session.commit()
         for img in created_images:
             self.session.refresh(img)
 
         return created_images
+
+    def _discard_uploaded_assets(self, public_ids: list[str]) -> None:
+        """Encola y confirma el borrado de assets subidos sin registro en BD.
+
+        Debe confirmarse: el `atomic` que falló ya revirtió la sesión y
+        `get_session` no hace commit al cerrar, así que sin este commit las
+        filas del outbox se perderían y los assets quedarían huérfanos.
+        """
+        if not public_ids:
+            return
+        AssetDeletionService(self.session).enqueue(
+            public_ids, reason="product_master_image_orphan"
+        )
+        self.session.commit()
 
     def set_cover_image(self, master_id: UUID, image_id: UUID) -> ProductImage:
         master = self.get_by_id(master_id)
@@ -488,18 +567,30 @@ class ProductMasterService:
         if not target_img or target_img.product_master_id != master_id:
             raise NotFoundException("Fotografía no encontrada para esta ficha maestra")
 
-        all_images = self.session.exec(
-            select(ProductImage).where(ProductImage.product_master_id == master_id)
-        ).all()
-        for img in all_images:
-            img.is_cover = img.id == image_id
-            self.session.add(img)
+        with atomic(
+            self.session,
+            "No se pudo actualizar la portada por un conflicto de datos.",
+        ):
+            self._apply_cover_selection(master, image_id, target_img.url)
 
-        master.cover_image_url = target_img.url
-        self.session.add(master)
-        self.session.commit()
         self.session.refresh(target_img)
         return target_img
+
+    def _apply_cover_selection(
+        self, master: ProductMaster, image_id: UUID, cover_url: str
+    ) -> None:
+        """Marca `image_id` como portada y sincroniza `cover_image_url`.
+
+        No confirma la transacción: debe invocarse dentro de un bloque `atomic`.
+        """
+        all_images = self.session.exec(
+            select(ProductImage).where(ProductImage.product_master_id == master.id)
+        ).all()
+        for image in all_images:
+            image.is_cover = image.id == image_id
+            self.session.add(image)
+        master.cover_image_url = cover_url
+        self.session.add(master)
 
     def delete_image(self, master_id: UUID, image_id: UUID) -> bool:
         stmt_master = select(ProductMaster).where(ProductMaster.id == master_id)
@@ -516,15 +607,11 @@ class ProductMasterService:
         if target_img.product_master_id != master_id:
             raise NotFoundException("Fotografía no encontrada para esta ficha maestra")
 
-        if target_img.public_id:
-            try:
-                cloudinary_service.delete_image(target_img.public_id)
-            except Exception as e:
-                logger.warning(
-                    "Error eliminando asset en Cloudinary",
-                    error=str(e),
-                    public_id=target_img.public_id,
-                )
+        public_id = target_img.public_id
+        if public_id:
+            AssetDeletionService(self.session).enqueue(
+                [public_id], reason="product_master_image_deleted"
+            )
 
         self.session.delete(target_img)
         self.session.flush()
@@ -568,6 +655,11 @@ class ProductMasterService:
         except StaleDataError:
             self.session.rollback()
             self._sync_cover_after_delete(master_id)
+            if public_id:
+                AssetDeletionService(self.session).enqueue(
+                    [public_id], reason="product_master_image_deleted"
+                )
+                self.session.commit()
 
         return True
 
@@ -625,19 +717,16 @@ class ProductMasterService:
         ).all()
 
         deleted_count = 0
+        public_ids: list[str] = []
         for img in imgs:
             if img.public_id:
-                try:
-                    cloudinary_service.delete_image(img.public_id)
-                except Exception as e:
-                    logger.warning(
-                        "Error eliminando asset en Cloudinary",
-                        error=str(e),
-                        public_id=img.public_id,
-                    )
+                public_ids.append(img.public_id)
             self.session.delete(img)
             deleted_count += 1
 
+        AssetDeletionService(self.session).enqueue(
+            public_ids, reason="product_master_image_deleted"
+        )
         self.session.flush()
 
         # Sincronizar portada oficial de la Ficha Maestra
@@ -679,13 +768,16 @@ class ProductMasterService:
         if not master:
             raise NotFoundException(f"Ficha maestra {master_id} no encontrada")
 
-        for item in items:
-            img = self.session.get(ProductImage, item.id)
-            if img and img.product_master_id == master_id:
-                img.sort_order = item.sort_order
-                self.session.add(img)
+        with atomic(
+            self.session,
+            "No se pudo reordenar la galería por un conflicto de datos.",
+        ):
+            for item in items:
+                img = self.session.get(ProductImage, item.id)
+                if img and img.product_master_id == master_id:
+                    img.sort_order = item.sort_order
+                    self.session.add(img)
 
-        self.session.commit()
         return self.get_images(master_id)
 
     def update_image(
@@ -699,8 +791,7 @@ class ProductMasterService:
         if not img or img.product_master_id != master_id:
             raise NotFoundException("Fotografía no encontrada para esta ficha maestra")
 
-        if data.title is not None:
-            img.title = data.title.strip() if data.title else None
+        norm_type: str | None = None
         if data.image_type is not None:
             norm_type = data.image_type.strip().upper()
             if norm_type not in VALID_IMAGE_TYPES:
@@ -708,17 +799,25 @@ class ProductMasterService:
                     f"Tipo de imagen '{data.image_type}' inválido. "
                     f"Valores permitidos: {', '.join(sorted(VALID_IMAGE_TYPES))}"
                 )
-            img.image_type = norm_type
-        if data.sort_order is not None:
-            img.sort_order = data.sort_order
-        if data.is_public is not None:
-            img.is_public = data.is_public
 
-        if data.is_cover is True:
-            return self.set_cover_image(master_id, image_id)
+        with atomic(
+            self.session,
+            "No se pudo actualizar la imagen por un conflicto de datos.",
+        ):
+            if data.title is not None:
+                img.title = data.title.strip() if data.title else None
+            if norm_type is not None:
+                img.image_type = norm_type
+            if data.sort_order is not None:
+                img.sort_order = data.sort_order
+            if data.is_public is not None:
+                img.is_public = data.is_public
 
-        self.session.add(img)
-        self.session.commit()
+            if data.is_cover is True:
+                self._apply_cover_selection(master, image_id, img.url)
+            else:
+                self.session.add(img)
+
         self.session.refresh(img)
         return img
 
@@ -857,6 +956,8 @@ class ProductMasterService:
         label: str | None = None,
         is_primary: bool = False,
         is_public: bool = True,
+        *,
+        commit: bool = True,
     ) -> ProductMasterExternalLink:
         master = self.get_by_id(master_id)
         if not master:
@@ -909,8 +1010,11 @@ class ProductMasterService:
             master.has_video = True
             self.session.add(master)
 
-        self.session.commit()
-        self.session.refresh(new_link)
+        if commit:
+            self.session.commit()
+            self.session.refresh(new_link)
+        else:
+            self.session.flush()
         return new_link
 
     def _sync_link_flags(self, master: ProductMaster) -> None:

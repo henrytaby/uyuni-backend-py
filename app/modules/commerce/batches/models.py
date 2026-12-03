@@ -22,8 +22,9 @@ class Batch(BaseModel, AuditMixin, table=True):
         description="Ej: DIGITAL, ATAUD-01, AMAZON-NEXT",
     )
     name: str = Field(max_length=150, description="Nombre de la caja / lote")
-    investment_round_id: UUID | None = Field(
-        default=None, foreign_key="commerce_investment_round.id"
+    investment_round_id: UUID = Field(
+        foreign_key="commerce_investment_round.id",
+        description="Ronda de inversión asociada (obligatoria)",
     )
 
     provider: str | None = Field(default=None, max_length=150)

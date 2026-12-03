@@ -11,7 +11,7 @@ class CatalogRegistry:
 
     def get_provider(self, key: str) -> CatalogProvider:
         if key not in self._providers:
-            raise NotFoundException(detail=f"Catalog '{key}' not found")
+            raise NotFoundException(detail=f"Catálogo '{key}' no encontrado")
         return self._providers[key]
 
 

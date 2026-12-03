@@ -107,7 +107,7 @@ def get_sale(
     service = SaleService(session)
     sale = service.get_by_id(id)
     if not sale:
-        raise NotFoundException(detail="Sale not found")
+        raise NotFoundException(detail="Venta no encontrada")
     return sale
 
 
@@ -126,7 +126,7 @@ def update_sale(
     service = SaleService(session)
     sale = service.update(id, data.model_dump(exclude_unset=True))
     if not sale:
-        raise NotFoundException(detail="Sale not found")
+        raise NotFoundException(detail="Venta no encontrada")
     return sale
 
 
@@ -143,5 +143,5 @@ def delete_sale(
 ):
     service = SaleService(session)
     if not service.delete(id):
-        raise NotFoundException(detail="Sale not found")
-    return {"message": "Sale deleted successfully"}
+        raise NotFoundException(detail="Venta no encontrada")
+    return {"message": "Venta eliminada correctamente"}

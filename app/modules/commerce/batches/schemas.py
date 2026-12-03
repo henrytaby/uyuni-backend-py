@@ -68,7 +68,7 @@ class BatchBase(BaseModel):
 
 
 class BatchCreate(BatchBase):
-    pass
+    investment_round_id: UUID
 
 
 class BatchUpdate(BaseModel):

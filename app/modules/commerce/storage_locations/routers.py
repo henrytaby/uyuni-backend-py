@@ -87,7 +87,7 @@ def get_storage_location(
     service = StorageLocationService(session)
     location = service.get_by_id(id)
     if not location:
-        raise NotFoundException(detail="Storage location not found")
+        raise NotFoundException(detail="Ubicación de almacenamiento no encontrada")
     return location
 
 
@@ -106,7 +106,7 @@ def update_storage_location(
     service = StorageLocationService(session)
     location = service.update(id, data.model_dump(mode="json", exclude_unset=True))
     if not location:
-        raise NotFoundException(detail="Storage location not found")
+        raise NotFoundException(detail="Ubicación de almacenamiento no encontrada")
     return location
 
 
@@ -123,5 +123,5 @@ def delete_storage_location(
 ):
     service = StorageLocationService(session)
     if not service.delete(id):
-        raise NotFoundException(detail="Storage location not found")
-    return {"message": "Storage location deleted successfully"}
+        raise NotFoundException(detail="Ubicación de almacenamiento no encontrada")
+    return {"message": "Ubicación de almacenamiento eliminada correctamente"}

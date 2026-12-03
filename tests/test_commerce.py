@@ -2,7 +2,7 @@ import uuid
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from app.core.catalogs.registry import global_registry
 from app.core.exceptions import BadRequestException
@@ -29,6 +29,15 @@ from app.modules.commerce.sales.schemas import SaleCreate, SaleItemCreate
 from app.modules.commerce.sales.service import SaleService
 from app.modules.commerce.storage_locations.models import StorageLocation
 from app.modules.commerce.storage_locations.service import StorageLocationService
+
+
+def make_round(session: Session) -> InvestmentRound:
+    return InvestmentRoundService(session).create(
+        InvestmentRound(
+            code=f"RND-AUX-{uuid.uuid4().hex[:8].upper()}",
+            name="Ronda Auxiliar Test",
+        )
+    )
 
 
 def make_master(
@@ -89,6 +98,7 @@ def test_product_stock_and_status(session: Session):
         Batch(
             code="BATCH-PROD-TEST",
             name="Lote Test",
+            investment_round_id=make_round(session).id,
             purchase_price=1000.0,
             initial_items_count=10,
         )
@@ -116,6 +126,7 @@ def test_sale_atomic_transaction_success(session: Session):
         Batch(
             code="BATCH-SALE-01",
             name="Lote Para Ventas",
+            investment_round_id=make_round(session).id,
             purchase_price=1000.0,
             freight_cost=0.0,
             initial_items_count=10,
@@ -489,6 +500,7 @@ def test_batch_recalculation_and_sales_revaluation(session: Session):
         Batch(
             code="LOT-TEST-DYN",
             name="Caja Dinámica",
+            investment_round_id=make_round(session).id,
             purchase_price=900.0,
             freight_cost=100.0,
             initial_items_count=0,
@@ -653,6 +665,7 @@ def test_allocate_relative_costs_penny_exact_and_positive_margins(
         Batch(
             code="LOT-ALLOC-01",
             name="Caja de Prueba Ponderación",
+            investment_round_id=make_round(session).id,
             purchase_price=900.0,
             freight_cost=100.0,
             initial_items_count=13,
@@ -803,6 +816,7 @@ def test_product_master_inventory_unification_and_stock_aggregation(session: Ses
         Batch(
             code="BOX-1",
             name="Ataúd 1",
+            investment_round_id=make_round(session).id,
             purchase_price=1000.0,
             initial_items_count=10,
         )
@@ -811,6 +825,7 @@ def test_product_master_inventory_unification_and_stock_aggregation(session: Ses
         Batch(
             code="BOX-2",
             name="Ataúd 2",
+            investment_round_id=make_round(session).id,
             purchase_price=2000.0,
             initial_items_count=10,
         )
@@ -1005,7 +1020,7 @@ def test_product_master_images_service(session: Session):
             "app.modules.commerce.product_masters.service.cloudinary_service.upload_image"
         ) as mock_upload,
         patch(
-            "app.modules.commerce.product_masters.service.cloudinary_service.delete_image"
+            "app.core.storage.asset_deletion.cloudinary_service.delete_image"
         ) as mock_delete,
     ):
         mock_upload.side_effect = mock_upload_responses
@@ -1101,6 +1116,10 @@ def test_product_master_images_service(session: Session):
 
         # 7. Eliminar imagen de portada: debe reasignar la siguiente disponible
         service.delete_image(master.id, img2_id)
+        # El borrado en Cloudinary es diferido (outbox): drenar antes de verificar.
+        from app.core.storage.asset_deletion import AssetDeletionService
+
+        AssetDeletionService(session).process_pending()
         mock_delete.assert_called_with(mock_upload_responses[1]["public_id"])
         session.refresh(master)
         assert master.cover_image_url is not None
@@ -1111,6 +1130,68 @@ def test_product_master_images_service(session: Session):
         session.refresh(master)
         assert master.cover_image_url is None
         assert len(service.get_images(master.id)) == 0
+
+
+def test_add_images_persists_orphan_cleanup_when_db_fails(session: Session):
+    """Si falla el registro en BD, el asset subido debe quedar en el outbox.
+
+    Regresión: antes se encolaba sin commit y, al revertir el `atomic`, la fila
+    se perdía y la imagen quedaba huérfana en Cloudinary.
+    """
+    from contextlib import contextmanager
+    from unittest.mock import patch
+
+    from app.models.pending_asset_deletion import PendingAssetDeletion
+    from app.modules.commerce.product_masters.models import ProductImage
+
+    master = make_master(session, 1181, "Ficha con fallo de BD")
+    service = ProductMasterService(session)
+    upload = {
+        "url": "https://res.cloudinary.com/test/image/upload/v1/uyuni/1181/pic1.webp",
+        "public_id": "uyuni/1181/catalog/pic1",
+        "format": "webp",
+        "bytes": 10,
+        "width": 10,
+        "height": 10,
+    }
+
+    @contextmanager
+    def failing_atomic(session: Session, *_args, **_kwargs):
+        yield
+        session.rollback()
+        raise RuntimeError("fallo de BD simulado")
+
+    with (
+        patch(
+            "app.modules.commerce.product_masters.service.cloudinary_service.upload_image",
+            return_value=upload,
+        ),
+        patch(
+            "app.modules.commerce.product_masters.service.atomic",
+            failing_atomic,
+        ),
+    ):
+        with pytest.raises(RuntimeError):
+            service.add_images(
+                master_id=master.id,
+                files_data=[
+                    {
+                        "content": b"fake-jpeg-bytes",
+                        "filename": "pic1.jpg",
+                        "content_type": "image/jpeg",
+                    }
+                ],
+                image_type="CATALOG",
+                is_cover=True,
+            )
+
+    session.expire_all()
+    pending = session.exec(select(PendingAssetDeletion)).all()
+    assert [row.public_id for row in pending] == [upload["public_id"]]
+    image_rows = session.exec(
+        select(ProductImage).where(ProductImage.product_master_id == master.id)
+    ).all()
+    assert image_rows == []
 
 
 def test_product_master_images_api(
@@ -1134,7 +1215,7 @@ def test_product_master_images_api(
             "app.modules.commerce.product_masters.service.cloudinary_service.upload_image"
         ) as mock_up,
         patch(
-            "app.modules.commerce.product_masters.service.cloudinary_service.delete_image"
+            "app.core.storage.asset_deletion.cloudinary_service.delete_image"
         ) as mock_del,
     ):
         mock_up.return_value = mock_resp
@@ -2115,7 +2196,7 @@ def test_delete_investment_round_integrity(
         headers=superuser_token_headers,
     )
     assert res_del_ok.status_code == 200
-    assert "deleted successfully" in res_del_ok.json()["message"]
+    assert "eliminada correctamente" in res_del_ok.json()["message"]
     assert round_service.get_by_id(ronda_vacia.id) is None
 
     # 2. Ronda con lotes asociados: debe rechazar la eliminación (HTTP 400)
@@ -2145,14 +2226,16 @@ def test_delete_investment_round_integrity(
     assert "No se puede eliminar la ronda" in detail
     assert "1 lote(s) asociado(s)" in detail
 
-    # 3. Desvincular el lote y reintentar eliminar: ahora sí debe permitir
-    batch_service.update(batch.id, {"investment_round_id": None})
-    res_del_after_unlink = client.delete(
+    # 3. No se puede desasociar el lote: la ronda sigue bloqueada para borrado
+    with pytest.raises(BadRequestException):
+        batch_service.update(batch.id, {"investment_round_id": None})
+
+    res_del_still_blocked = client.delete(
         f"/api/commerce/rounds/{ronda_con_lote.id}",
         headers=superuser_token_headers,
     )
-    assert res_del_after_unlink.status_code == 200
-    assert round_service.get_by_id(ronda_con_lote.id) is None
+    assert res_del_still_blocked.status_code == 400
+    assert round_service.get_by_id(ronda_con_lote.id) is not None
 
 
 def test_investment_round_autogenerate_code_and_field_protection(
@@ -2220,6 +2303,7 @@ def test_batch_integrity_and_financial_status_flow(
         headers=superuser_token_headers,
         json={
             "name": "Caja Prueba Integridad",
+            "investment_round_id": str(make_round(session).id),
             "costing_method": "WEIGHTED_RETAIL",
             "purchase_price": 500.0,
             "freight_cost": 50.0,
@@ -2309,6 +2393,69 @@ def test_batch_integrity_and_financial_status_flow(
     assert batch_service.get_by_id(batch_id) is None
 
 
+def test_batch_requires_investment_round(
+    session: Session, client: TestClient, superuser_token_headers: dict[str, str]
+) -> None:
+    rnd = make_round(session)
+
+    # 1. Crear sin ronda -> 422 (campo obligatorio en BatchCreate)
+    res_missing = client.post(
+        "/api/commerce/batches/",
+        headers=superuser_token_headers,
+        json={"name": "Caja Sin Ronda", "purchase_price": 100.0},
+    )
+    assert res_missing.status_code == 422
+
+    # 2. Crear con una ronda inexistente -> 400 controlado
+    res_unknown = client.post(
+        "/api/commerce/batches/",
+        headers=superuser_token_headers,
+        json={
+            "name": "Caja Ronda Fantasma",
+            "investment_round_id": str(uuid.uuid4()),
+            "purchase_price": 100.0,
+        },
+    )
+    assert res_unknown.status_code == 400
+    assert "no existe" in res_unknown.json()["detail"]
+
+    # 3. Crear con ronda válida
+    res_ok = client.post(
+        "/api/commerce/batches/",
+        headers=superuser_token_headers,
+        json={
+            "name": "Caja Ronda Válida",
+            "investment_round_id": str(rnd.id),
+            "purchase_price": 100.0,
+        },
+    )
+    assert res_ok.status_code == 200
+    batch_id = res_ok.json()["id"]
+
+    # 4. Intento de limpiar la ronda con null -> 400
+    res_null = client.put(
+        f"/api/commerce/batches/{batch_id}",
+        headers=superuser_token_headers,
+        json={"investment_round_id": None},
+    )
+    assert res_null.status_code == 400
+    assert "ronda de inversión" in res_null.json()["detail"]
+
+    # 5. Intento de asignar una ronda inexistente -> 400
+    res_put_unknown = client.put(
+        f"/api/commerce/batches/{batch_id}",
+        headers=superuser_token_headers,
+        json={"investment_round_id": str(uuid.uuid4())},
+    )
+    assert res_put_unknown.status_code == 400
+    assert "no existe" in res_put_unknown.json()["detail"]
+
+    # 6. La ronda original permanece intacta
+    batch = BatchService(session).get_by_id(uuid.UUID(batch_id))
+    assert batch is not None
+    assert batch.investment_round_id == rnd.id
+
+
 def test_product_custom_prices_and_automated_status(
     session: Session, client: TestClient, superuser_token_headers: dict[str, str]
 ):
@@ -2347,6 +2494,7 @@ def test_product_custom_prices_and_automated_status(
         Batch(
             code="BOX-CUSTOM-PRICE",
             name="Lote Amazon Cámaras",
+            investment_round_id=make_round(session).id,
             purchase_price=1000.0,
             freight_cost=0.0,
         )
@@ -2467,6 +2615,7 @@ def test_product_real_images_service_and_api(
         Batch(
             code="LOTE-SOLAR-01",
             name="Lote Amazon Solar",
+            investment_round_id=make_round(session).id,
             purchase_price=1000.0,
             freight_cost=0.0,
         )
@@ -2504,7 +2653,7 @@ def test_product_real_images_service_and_api(
             "app.modules.commerce.product_masters.service.cloudinary_service.upload_image"
         ) as mock_upload,
         patch(
-            "app.modules.commerce.product_masters.service.cloudinary_service.delete_image"
+            "app.core.storage.asset_deletion.cloudinary_service.delete_image"
         ) as mock_delete,
     ):
         mock_upload.side_effect = [mock_resp_1, mock_resp_2]
@@ -2649,6 +2798,7 @@ def test_product_master_images_filter_warehouse_real(
         Batch(
             code="LOTE-PROY-01",
             name="Lote Proyectores",
+            investment_round_id=make_round(session).id,
             purchase_price=500.0,
             freight_cost=0.0,
         )
@@ -2686,7 +2836,7 @@ def test_product_master_images_filter_warehouse_real(
             "app.modules.commerce.product_masters.service.cloudinary_service.upload_image"
         ) as mock_upload,
         patch(
-            "app.modules.commerce.product_masters.service.cloudinary_service.delete_image"
+            "app.core.storage.asset_deletion.cloudinary_service.delete_image"
         ) as mock_delete,
     ):
         mock_upload.side_effect = [mock_catalog, mock_real]
@@ -3010,7 +3160,12 @@ def test_sales_available_products_endpoint(
     from app.modules.commerce.batches.service import BatchService
 
     batch = BatchService(session).create(
-        Batch(name="Caja POS", code="POS-01", initial_items_count=10)
+        Batch(
+            name="Caja POS",
+            code="POS-01",
+            investment_round_id=make_round(session).id,
+            initial_items_count=10,
+        )
     )
     product_service = ProductService(session)
 
@@ -3802,13 +3957,12 @@ def test_unified_filters_ranges_multiselect_booleans(
         Batch(
             code="UNI-B2",
             name="Lote Uni 2",
-            investment_round_id=None,
+            investment_round_id=make_round(session).id,
             purchase_date=date(2026, 11, 10),
             purchase_price=1200.0,
             status="archived",
         )
     )
-
     m_a = ProductMasterService(session).create(
         ProductMaster(
             item_number=960,
@@ -3893,8 +4047,8 @@ def test_unified_filters_ranges_multiselect_booleans(
         headers=superuser_token_headers,
     )
     assert res_b_null.status_code == 200
-    assert any(b["code"] == "UNI-B2" for b in res_b_null.json())
-    assert all(b["investment_round_id"] is None for b in res_b_null.json())
+    # Invariante: toda caja pertenece a una ronda, así que el filtro no devuelve filas.
+    assert res_b_null.json() == []
 
     # 2. Sales: sale_date_to debe incluir las 23:30 del mismo día, más rango de total
     res_s_range = client.get(
@@ -4473,6 +4627,7 @@ def test_products_sort_by_name_and_delegated_fields(
         Batch(
             code="LOT-SORT-01",
             name="Caja Alpha",
+            investment_round_id=make_round(session).id,
             purchase_price=500.0,
             initial_items_count=10,
         )
@@ -4481,6 +4636,7 @@ def test_products_sort_by_name_and_delegated_fields(
         Batch(
             code="LOT-SORT-02",
             name="Caja Zeta",
+            investment_round_id=make_round(session).id,
             purchase_price=500.0,
             initial_items_count=10,
         )
@@ -4598,3 +4754,867 @@ def test_products_sort_by_name_and_delegated_fields(
         headers=superuser_token_headers,
     )
     assert res_disallowed.status_code == 200
+
+
+def test_product_master_delete_protection_and_cascade_cleanup(
+    session: Session, client: TestClient, superuser_token_headers: dict
+):
+    from unittest.mock import patch
+
+    from sqlmodel import select
+
+    from app.modules.commerce.product_masters.models import ProductMasterExternalLink
+
+    master_service = ProductMasterService(session)
+    product_service = ProductService(session)
+
+    master = master_service.create(
+        ProductMaster(
+            item_number=991,
+            name="Proyector Galaxia Delete Test",
+            official_price=200.0,
+            minimum_price=150.0,
+            published_price=180.0,
+        ),
+        initial_external_url="https://amazon.com/dp/B000DELETE",
+        initial_marketplace_url="https://www.facebook.com/marketplace/item/991",
+    )
+
+    with (
+        patch(
+            "app.modules.commerce.product_masters.service.cloudinary_service.upload_image"
+        ) as mock_upload,
+        patch(
+            "app.core.storage.asset_deletion.cloudinary_service.delete_image"
+        ) as mock_delete,
+    ):
+        mock_upload.side_effect = [
+            {
+                "url": "https://res.cloudinary.com/demo/image/upload/v1/uyuni/products/991/catalog/img1.webp",
+                "public_id": "uyuni/products/991/catalog/img1",
+                "format": "webp",
+                "bytes": 1000,
+                "width": 800,
+                "height": 800,
+            },
+            {
+                "url": "https://res.cloudinary.com/demo/image/upload/v1/uyuni/products/991/marketing/img2.webp",
+                "public_id": "uyuni/products/991/marketing/img2",
+                "format": "webp",
+                "bytes": 1200,
+                "width": 800,
+                "height": 800,
+            },
+        ]
+        mock_delete.return_value = True
+
+        master_service.add_images(
+            master.id,
+            [
+                {
+                    "content": b"fake1",
+                    "content_type": "image/jpeg",
+                    "filename": "img1.jpg",
+                }
+            ],
+            image_type="CATALOG",
+            is_cover=True,
+        )
+        master_service.add_images(
+            master.id,
+            [
+                {
+                    "content": b"fake2",
+                    "content_type": "image/jpeg",
+                    "filename": "img2.jpg",
+                }
+            ],
+            image_type="MARKETING",
+        )
+
+        # Asociar un producto físico al maestro
+        prod = product_service.create(
+            Product(
+                master_product_id=master.id,
+                published_price=180.0,
+                minimum_price=150.0,
+            )
+        )
+
+        # 1. Con producto asociado, DELETE bloquea (HTTP 400) sin tocar Cloudinary
+        res_blocked = client.delete(
+            f"/api/commerce/product-masters/{master.id}",
+            headers=superuser_token_headers,
+        )
+        assert res_blocked.status_code == 400
+        detail = res_blocked.json()["detail"]
+        assert "No se puede eliminar la ficha maestra" in detail
+        assert "1 producto(s) asociado(s)" in detail
+        mock_delete.assert_not_called()
+        assert master_service.get_by_id(master.id) is not None
+        assert len(master_service.get_images(master.id, include_all=True)) == 2
+
+        # 2. Eliminar el producto asociado y reintentar: cascada BD + Cloudinary
+        assert product_service.delete(prod.id) is True
+
+        res_deleted = client.delete(
+            f"/api/commerce/product-masters/{master.id}",
+            headers=superuser_token_headers,
+        )
+        assert res_deleted.status_code == 200
+        assert master_service.get_by_id(master.id) is None
+
+        remaining_images = session.exec(
+            select(ProductImage).where(ProductImage.product_master_id == master.id)
+        ).all()
+        remaining_links = session.exec(
+            select(ProductMasterExternalLink).where(
+                ProductMasterExternalLink.product_master_id == master.id
+            )
+        ).all()
+        assert remaining_images == []
+        assert remaining_links == []
+
+        # El borrado en Cloudinary es diferido (outbox): drenar antes de verificar.
+        from app.core.storage.asset_deletion import AssetDeletionService
+
+        AssetDeletionService(session).process_pending()
+        deleted_public_ids = {call.args[0] for call in mock_delete.call_args_list}
+        assert deleted_public_ids == {
+            "uyuni/products/991/catalog/img1",
+            "uyuni/products/991/marketing/img2",
+        }
+
+    # 3. Ficha inexistente -> 404
+    res_missing = client.delete(
+        f"/api/commerce/product-masters/{uuid.uuid4()}",
+        headers=superuser_token_headers,
+    )
+    assert res_missing.status_code == 404
+
+
+def test_product_delete_protection_and_cloudinary_cleanup(
+    session: Session, client: TestClient, superuser_token_headers: dict
+):
+    from unittest.mock import patch
+
+    from sqlmodel import select
+
+    master_service = ProductMasterService(session)
+    batch_service = BatchService(session)
+    product_service = ProductService(session)
+    sale_service = SaleService(session)
+
+    master = master_service.create(
+        ProductMaster(
+            item_number=992,
+            name="Lámpara Capibara Delete Test",
+            official_price=50.0,
+            minimum_price=25.0,
+            published_price=30.0,
+        )
+    )
+    batch = batch_service.create(
+        Batch(
+            code="BATCH-PROD-DEL",
+            name="Lote Delete Producto",
+            investment_round_id=make_round(session).id,
+            purchase_price=100.0,
+        )
+    )
+
+    with (
+        patch(
+            "app.modules.commerce.product_masters.service.cloudinary_service.upload_image"
+        ) as mock_upload,
+        patch(
+            "app.core.storage.asset_deletion.cloudinary_service.delete_image"
+        ) as mock_delete,
+    ):
+        mock_upload.side_effect = [
+            {
+                "url": "https://res.cloudinary.com/demo/image/upload/v1/uyuni/products/992/catalog/cat1.webp",
+                "public_id": "uyuni/products/992/catalog/cat1",
+                "format": "webp",
+                "bytes": 900,
+                "width": 800,
+                "height": 800,
+            },
+            {
+                "url": "https://res.cloudinary.com/demo/image/upload/v1/uyuni/products/992/real/real1.webp",
+                "public_id": "uyuni/products/992/real/real1",
+                "format": "webp",
+                "bytes": 1100,
+                "width": 800,
+                "height": 800,
+            },
+            {
+                "url": "https://res.cloudinary.com/demo/image/upload/v1/uyuni/products/992/real/real2.webp",
+                "public_id": "uyuni/products/992/real/real2",
+                "format": "webp",
+                "bytes": 1300,
+                "width": 800,
+                "height": 800,
+            },
+        ]
+        mock_delete.return_value = True
+
+        # Foto de catálogo del maestro (NO debe borrarse al borrar el producto)
+        master_service.add_images(
+            master.id,
+            [
+                {
+                    "content": b"cat1",
+                    "content_type": "image/jpeg",
+                    "filename": "cat1.jpg",
+                }
+            ],
+            image_type="CATALOG",
+            is_cover=True,
+        )
+
+        prod = product_service.create(
+            Product(
+                master_product_id=master.id,
+                batch_id=batch.id,
+                initial_quantity=1,
+                available_quantity=1,
+                cost_price=20.0,
+                published_price=30.0,
+                minimum_price=25.0,
+            )
+        )
+
+        # Fotos reales de almacén asociadas al producto
+        product_service.add_images(
+            prod.id,
+            [
+                {
+                    "content": b"real1",
+                    "content_type": "image/jpeg",
+                    "filename": "real1.jpg",
+                },
+                {
+                    "content": b"real2",
+                    "content_type": "image/jpeg",
+                    "filename": "real2.jpg",
+                },
+            ],
+        )
+
+        # Registrar una venta del producto
+        sale = sale_service.create(
+            SaleCreate(
+                customer_name="Cliente Test Delete",
+                channel="Marketplace",
+                items=[SaleItemCreate(product_id=prod.id, quantity=1, unit_price=30.0)],
+            )
+        )
+
+        # 1. Con venta registrada, DELETE bloquea (HTTP 400) sin tocar Cloudinary
+        res_blocked = client.delete(
+            f"/api/commerce/products/{prod.id}",
+            headers=superuser_token_headers,
+        )
+        assert res_blocked.status_code == 400
+        detail = res_blocked.json()["detail"]
+        assert "No se puede eliminar el producto" in detail
+        assert "1 venta(s) registrada(s)" in detail
+        mock_delete.assert_not_called()
+        assert product_service.get_by_id(prod.id) is not None
+        assert len(product_service.get_images(prod.id)) == 2
+
+        # 2. Anular/eliminar la venta y reintentar: borra producto, fotos reales y lote
+        assert sale_service.delete(sale.id) is True
+
+        res_deleted = client.delete(
+            f"/api/commerce/products/{prod.id}",
+            headers=superuser_token_headers,
+        )
+        assert res_deleted.status_code == 200
+        assert product_service.get_by_id(prod.id) is None
+
+        # Fotos del producto borradas en BD; foto de catálogo del maestro intacta
+        remaining_prod_imgs = session.exec(
+            select(ProductImage).where(ProductImage.product_id == prod.id)
+        ).all()
+        assert remaining_prod_imgs == []
+
+        master_catalog_imgs = master_service.get_images(master.id, image_type="CATALOG")
+        assert len(master_catalog_imgs) == 1
+
+        # Lote sigue íntegro y sin productos asociados
+        refreshed_batch = batch_service.get_by_id(batch.id)
+        assert refreshed_batch is not None
+        batch_products = session.exec(
+            select(Product).where(Product.batch_id == batch.id)
+        ).all()
+        assert batch_products == []
+
+        # El borrado en Cloudinary es diferido (outbox): drenar antes de verificar.
+        from app.core.storage.asset_deletion import AssetDeletionService
+
+        AssetDeletionService(session).process_pending()
+        # Cloudinary solo borró las fotos REAL del producto
+        deleted_public_ids = {call.args[0] for call in mock_delete.call_args_list}
+        assert deleted_public_ids == {
+            "uyuni/products/992/real/real1",
+            "uyuni/products/992/real/real2",
+        }
+
+    # 3. Producto inexistente -> 404
+    res_missing = client.delete(
+        f"/api/commerce/products/{uuid.uuid4()}",
+        headers=superuser_token_headers,
+    )
+    assert res_missing.status_code == 404
+
+
+def test_sale_delete_restores_stock_and_syncs_batch_round(
+    session: Session, client: TestClient, superuser_token_headers: dict
+):
+    from sqlmodel import select
+
+    from app.modules.commerce.sales.models import SaleItem
+
+    round_service = InvestmentRoundService(session)
+    batch_service = BatchService(session)
+    master_service = ProductMasterService(session)
+    product_service = ProductService(session)
+    sale_service = SaleService(session)
+
+    round_obj = round_service.create(
+        InvestmentRound(
+            code="RONDA-DEL-SALE",
+            name="Ronda Delete Sale",
+            capital_invested=100.0,
+        )
+    )
+    batch = batch_service.create(
+        Batch(
+            code="BATCH-DEL-SALE",
+            name="Lote Delete Sale",
+            investment_round_id=round_obj.id,
+            purchase_price=100.0,
+        )
+    )
+    m1 = master_service.create(
+        ProductMaster(
+            item_number=993,
+            name="Producto Venta Único",
+            official_price=80.0,
+            minimum_price=50.0,
+            published_price=60.0,
+        )
+    )
+    m2 = master_service.create(
+        ProductMaster(
+            item_number=994,
+            name="Producto Venta Múltiple",
+            official_price=90.0,
+            minimum_price=55.0,
+            published_price=70.0,
+        )
+    )
+
+    p1 = product_service.create(
+        Product(
+            master_product_id=m1.id,
+            batch_id=batch.id,
+            initial_quantity=1,
+            available_quantity=1,
+            cost_price=50.0,
+            published_price=60.0,
+            minimum_price=50.0,
+        )
+    )
+    p2 = product_service.create(
+        Product(
+            master_product_id=m2.id,
+            batch_id=batch.id,
+            initial_quantity=3,
+            available_quantity=3,
+            cost_price=50.0,
+            published_price=70.0,
+            minimum_price=55.0,
+        )
+    )
+
+    # 1. Crear venta con 2 productos (p1 queda SOLD_OUT, p2 con 1 disponible)
+    # Total cobrado = 60 + 140 = 200 >= 100 -> Lote RECUPERADO, Ronda RECOVERED
+    sale = sale_service.create(
+        SaleCreate(
+            customer_name="Cliente Reversión",
+            channel="Marketplace",
+            items=[
+                SaleItemCreate(product_id=p1.id, quantity=1, unit_price=60.0),
+                SaleItemCreate(product_id=p2.id, quantity=2, unit_price=70.0),
+            ],
+        )
+    )
+    session.refresh(p1)
+    session.refresh(p2)
+    session.refresh(batch)
+    session.refresh(round_obj)
+    assert p1.sold_quantity == 1
+    assert p1.available_quantity == 0
+    assert p1.status == "SOLD_OUT"
+    assert p2.sold_quantity == 2
+    assert p2.available_quantity == 1
+    assert p2.status == "AVAILABLE"
+    assert batch.financial_status == "RECUPERADO"
+    assert round_obj.status == "RECOVERED"
+
+    # 2. Eliminar la venta vía API
+    res_del = client.delete(
+        f"/api/commerce/sales/{sale.id}",
+        headers=superuser_token_headers,
+    )
+    assert res_del.status_code == 200
+
+    # La venta y sus SaleItem fueron eliminados
+    assert sale_service.get_by_id(sale.id) is None
+    remaining_items = session.exec(
+        select(SaleItem).where(SaleItem.sale_id == sale.id)
+    ).all()
+    assert remaining_items == []
+
+    # Los productos NO se eliminan en cascada y su stock/status se restaura
+    session.expire_all()
+    p1_after = product_service.get_by_id(p1.id)
+    p2_after = product_service.get_by_id(p2.id)
+    assert p1_after is not None
+    assert p2_after is not None
+    assert p1_after.sold_quantity == 0
+    assert p1_after.available_quantity == 1
+    assert p1_after.status == "AVAILABLE"
+    assert p2_after.sold_quantity == 0
+    assert p2_after.available_quantity == 3
+    assert p2_after.status == "AVAILABLE"
+
+    # Lote y ronda vuelven a su estado previo
+    batch_after = batch_service.get_by_id(batch.id)
+    round_after = round_service.get_by_id(round_obj.id)
+    assert batch_after is not None
+    assert round_after is not None
+    assert batch_after.financial_status == "EN_RECUPERACION"
+    assert round_after.status == "ACTIVE"
+
+    # 3. Venta inexistente -> 404
+    res_missing = client.delete(
+        f"/api/commerce/sales/{uuid.uuid4()}",
+        headers=superuser_token_headers,
+    )
+    assert res_missing.status_code == 404
+
+
+def test_delete_services_map_integrity_errors_to_bad_request(
+    session: Session,
+) -> None:
+    """Un conflicto de FK concurrente no debe escapar como 500."""
+    from unittest.mock import patch
+
+    from sqlalchemy.exc import IntegrityError
+
+    master = ProductMasterService(session).create(
+        ProductMaster(
+            item_number=995,
+            name="Ficha Conflicto FK",
+            official_price=30.0,
+            minimum_price=10.0,
+            published_price=20.0,
+        )
+    )
+    product = ProductService(session).create(
+        Product(master_product_id=master.id, cost_price=5.0)
+    )
+    integrity_error = IntegrityError("DELETE", {}, Exception("FK violation"))
+
+    with patch(
+        "app.modules.commerce.product_masters.repository."
+        "ProductMasterRepository.delete",
+        side_effect=integrity_error,
+    ):
+        with pytest.raises(BadRequestException):
+            ProductMasterService(session).delete(master.id)
+
+    with patch(
+        "app.modules.commerce.products.repository.ProductRepository.delete",
+        side_effect=integrity_error,
+    ):
+        with pytest.raises(BadRequestException):
+            ProductService(session).delete(product.id)
+
+    assert ProductMasterService(session).get_by_id(master.id) is not None
+    assert ProductService(session).get_by_id(product.id) is not None
+
+
+def test_batch_and_round_delete_map_integrity_errors_to_bad_request(
+    session: Session,
+) -> None:
+    from unittest.mock import patch
+
+    from sqlalchemy.exc import IntegrityError
+
+    batch = BatchService(session).create(
+        Batch(
+            code="BATCH-FK-CONFLICT",
+            name="Lote Conflicto",
+            investment_round_id=make_round(session).id,
+            purchase_price=10.0,
+        )
+    )
+    round_obj = InvestmentRoundService(session).create(
+        InvestmentRound(code="RONDA-FK-CONFLICT", name="Ronda Conflicto")
+    )
+    integrity_error = IntegrityError("DELETE", {}, Exception("FK violation"))
+
+    with patch(
+        "app.modules.commerce.batches.repository.BatchRepository.delete",
+        side_effect=integrity_error,
+    ):
+        with pytest.raises(BadRequestException):
+            BatchService(session).delete(batch.id)
+
+    with patch(
+        "app.modules.commerce.rounds.repository.InvestmentRoundRepository.delete",
+        side_effect=integrity_error,
+    ):
+        with pytest.raises(BadRequestException):
+            InvestmentRoundService(session).delete(round_obj.id)
+
+    assert BatchService(session).get_by_id(batch.id) is not None
+    assert InvestmentRoundService(session).get_by_id(round_obj.id) is not None
+
+
+def test_product_delete_rolls_back_when_batch_recalc_fails(
+    session: Session,
+) -> None:
+    from unittest.mock import patch
+
+    master = ProductMasterService(session).create(
+        ProductMaster(
+            item_number=996,
+            name="Ficha Rollback Producto",
+            official_price=30.0,
+            minimum_price=10.0,
+            published_price=20.0,
+        )
+    )
+    batch = BatchService(session).create(
+        Batch(
+            code="BATCH-RB-PROD",
+            name="Lote Rollback",
+            investment_round_id=make_round(session).id,
+            purchase_price=10.0,
+        )
+    )
+    product = ProductService(session).create(
+        Product(
+            master_product_id=master.id,
+            batch_id=batch.id,
+            initial_quantity=1,
+            cost_price=5.0,
+        )
+    )
+
+    with patch(
+        "app.modules.commerce.batches.service.BatchService.recalculate_from_products",
+        side_effect=RuntimeError("recalc failed"),
+    ):
+        with pytest.raises(RuntimeError):
+            ProductService(session).delete(product.id)
+
+    session.expire_all()
+    assert ProductService(session).get_by_id(product.id) is not None
+
+
+def test_sale_delete_rolls_back_stock_when_sync_fails(session: Session) -> None:
+    from unittest.mock import patch
+
+    master = ProductMasterService(session).create(
+        ProductMaster(
+            item_number=997,
+            name="Ficha Rollback Venta",
+            official_price=30.0,
+            minimum_price=10.0,
+            published_price=20.0,
+        )
+    )
+    batch = BatchService(session).create(
+        Batch(
+            code="BATCH-RB-SALE",
+            name="Lote Rollback Venta",
+            investment_round_id=make_round(session).id,
+            purchase_price=10.0,
+        )
+    )
+    product = ProductService(session).create(
+        Product(
+            master_product_id=master.id,
+            batch_id=batch.id,
+            initial_quantity=1,
+            cost_price=5.0,
+            published_price=20.0,
+            minimum_price=10.0,
+        )
+    )
+    sale = SaleService(session).create(
+        SaleCreate(
+            customer_name="Cliente Rollback",
+            items=[SaleItemCreate(product_id=product.id, quantity=1, unit_price=20.0)],
+        )
+    )
+    sale_id = sale.id
+
+    with patch.object(
+        SaleService,
+        "_sync_affected_batches_and_rounds",
+        side_effect=RuntimeError("sync failed"),
+    ):
+        with pytest.raises(RuntimeError):
+            SaleService(session).delete(sale_id)
+
+    session.expire_all()
+    assert SaleService(session).get_by_id(sale_id) is not None
+    restored = ProductService(session).get_by_id(product.id)
+    assert restored is not None
+    assert restored.sold_quantity == 1
+    assert restored.available_quantity == 0
+    assert restored.status == "SOLD_OUT"
+
+
+def test_product_and_sale_create_roll_back_when_recalc_fails(
+    session: Session,
+) -> None:
+    from unittest.mock import patch
+
+    from sqlmodel import select
+
+    from app.modules.commerce.sales.models import Sale
+
+    master = ProductMasterService(session).create(
+        ProductMaster(
+            item_number=998,
+            name="Ficha Rollback Create",
+            official_price=30.0,
+            minimum_price=10.0,
+            published_price=20.0,
+        )
+    )
+    batch = BatchService(session).create(
+        Batch(
+            code="BATCH-RB-CREATE",
+            name="Lote Rollback Create",
+            investment_round_id=make_round(session).id,
+            purchase_price=10.0,
+        )
+    )
+
+    with patch(
+        "app.modules.commerce.batches.service.BatchService.recalculate_from_products",
+        side_effect=RuntimeError("recalc failed"),
+    ):
+        with pytest.raises(RuntimeError):
+            ProductService(session).create(
+                Product(
+                    master_product_id=master.id,
+                    batch_id=batch.id,
+                    initial_quantity=1,
+                    cost_price=5.0,
+                )
+            )
+
+    session.expire_all()
+    products = session.exec(select(Product).where(Product.batch_id == batch.id)).all()
+    assert products == []
+
+    product = ProductService(session).create(
+        Product(
+            master_product_id=master.id,
+            batch_id=batch.id,
+            initial_quantity=1,
+            cost_price=5.0,
+            published_price=20.0,
+            minimum_price=10.0,
+        )
+    )
+    with patch.object(
+        SaleService,
+        "_sync_affected_batches_and_rounds",
+        side_effect=RuntimeError("sync failed"),
+    ):
+        with pytest.raises(RuntimeError):
+            SaleService(session).create(
+                SaleCreate(
+                    customer_name="Cliente Rollback Create",
+                    items=[
+                        SaleItemCreate(
+                            product_id=product.id, quantity=1, unit_price=20.0
+                        )
+                    ],
+                )
+            )
+
+    session.expire_all()
+    assert session.exec(select(Sale)).all() == []
+    restored = ProductService(session).get_by_id(product.id)
+    assert restored is not None
+    assert restored.sold_quantity == 0
+    assert restored.available_quantity == 1
+    assert restored.status == "AVAILABLE"
+
+
+def test_repository_for_update_statement_emits_row_lock(session: Session) -> None:
+    from sqlalchemy.dialects import postgresql
+
+    statement = ProductService(session).repository._select_for_update_statement(
+        uuid.uuid4()
+    )
+    compiled = str(statement.compile(dialect=postgresql.dialect()))
+    assert "FOR UPDATE" in compiled
+
+
+def test_catalog_delete_blocks_when_referenced(session: Session) -> None:
+    from app.modules.commerce.sales.models import Sale
+
+    category = CategoryService(session).create(
+        Category(code="CAT-DEL", name="Categoría Protegida")
+    )
+    channel = SalesChannelService(session).create(
+        SalesChannel(code="CH-DEL", name="Canal Protegido")
+    )
+    location = StorageLocationService(session).create(
+        StorageLocation(code="ST-DEL", name="Ubicación Protegida", label="ST-DEL")
+    )
+    master = ProductMasterService(session).create(
+        ProductMaster(
+            item_number=999,
+            name="Ficha Catálogos Protegidos",
+            official_price=30.0,
+            minimum_price=10.0,
+            published_price=20.0,
+            category_id=category.id,
+            storage_location_id=location.id,
+        )
+    )
+    sale = Sale(sale_number=999, channel_id=channel.id)
+    session.add(sale)
+    session.commit()
+
+    with pytest.raises(BadRequestException):
+        CategoryService(session).delete(category.id)
+    with pytest.raises(BadRequestException):
+        SalesChannelService(session).delete(channel.id)
+    with pytest.raises(BadRequestException):
+        StorageLocationService(session).delete(location.id)
+
+    assert ProductMasterService(session).delete(master.id) is True
+    session.delete(sale)
+    session.commit()
+
+    assert CategoryService(session).delete(category.id) is True
+    assert SalesChannelService(session).delete(channel.id) is True
+    assert StorageLocationService(session).delete(location.id) is True
+
+
+def test_asset_deletion_outbox_retries_until_cloudinary_confirms(
+    session: Session,
+) -> None:
+    from unittest.mock import patch
+
+    from sqlmodel import select
+
+    from app.core.storage.asset_deletion import AssetDeletionService
+    from app.models.pending_asset_deletion import PendingAssetDeletion
+
+    service = AssetDeletionService(session)
+    assert service.enqueue(["uyuni/test/retry"], reason="test") == 1
+    assert service.enqueue(["uyuni/test/retry"], reason="test") == 0
+    session.commit()
+
+    with patch(
+        "app.core.storage.asset_deletion.cloudinary_service.delete_image",
+        return_value=False,
+    ):
+        assert service.process_pending() == 0
+
+    pending = session.exec(select(PendingAssetDeletion)).all()
+    assert len(pending) == 1
+    assert pending[0].attempts == 1
+
+    with patch(
+        "app.core.storage.asset_deletion.cloudinary_service.delete_image",
+        return_value=True,
+    ):
+        assert service.process_pending() == 1
+
+    assert session.exec(select(PendingAssetDeletion)).all() == []
+
+
+def test_asset_deletion_outbox_abandons_after_max_attempts(
+    session: Session,
+) -> None:
+    """Tras MAX_ATTEMPTS la fila deja de reintentarse (evita bloqueo de cabeza)."""
+    from unittest.mock import patch
+
+    from sqlmodel import select
+
+    from app.core.storage.asset_deletion import MAX_ATTEMPTS, AssetDeletionService
+    from app.models.pending_asset_deletion import PendingAssetDeletion
+
+    service = AssetDeletionService(session)
+    assert service.enqueue(["uyuni/test/abandon"], reason="test") == 1
+    session.commit()
+
+    with patch(
+        "app.core.storage.asset_deletion.cloudinary_service.delete_image",
+        return_value=False,
+    ):
+        for _ in range(MAX_ATTEMPTS):
+            service.process_pending()
+
+    pending = session.exec(select(PendingAssetDeletion)).all()
+    assert len(pending) == 1
+    assert pending[0].attempts == MAX_ATTEMPTS
+
+    with patch(
+        "app.core.storage.asset_deletion.cloudinary_service.delete_image"
+    ) as mock_delete:
+        assert service.process_pending() == 0
+        mock_delete.assert_not_called()
+
+
+def test_product_master_update_rolls_back_when_link_creation_fails(
+    session: Session,
+) -> None:
+    from unittest.mock import patch
+
+    master = ProductMasterService(session).create(
+        ProductMaster(
+            item_number=1000,
+            name="Ficha Original",
+            official_price=30.0,
+            minimum_price=10.0,
+            published_price=20.0,
+        )
+    )
+
+    with patch.object(
+        ProductMasterService,
+        "add_external_link",
+        side_effect=RuntimeError("link failed"),
+    ):
+        with pytest.raises(RuntimeError):
+            ProductMasterService(session).update(
+                master.id,
+                {
+                    "name": "Ficha Modificada",
+                    "external_info_url": "https://example.com/referencia",
+                },
+            )
+
+    session.expire_all()
+    reloaded = ProductMasterService(session).get_by_id(master.id)
+    assert reloaded is not None
+    assert reloaded.name == "Ficha Original"

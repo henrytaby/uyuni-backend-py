@@ -91,7 +91,7 @@ def get_user(
     service = UserService(session)
     user = service.get_by_id(id)
     if not user:
-        raise NotFoundException(detail="User not found")
+        raise NotFoundException(detail="Usuario no encontrado")
     return user
 
 
@@ -112,7 +112,7 @@ def update_user(
     update_data = data.model_dump(exclude_unset=True)
     user = service.update(id, update_data)
     if not user:
-        raise NotFoundException(detail="User not found")
+        raise NotFoundException(detail="Usuario no encontrado")
     return user
 
 
@@ -131,7 +131,7 @@ def assign_role_to_user(
     service = UserService(session)
     user = service.assign_role(id, role_slug)
     if not user:
-        raise NotFoundException(detail="User not found")
+        raise NotFoundException(detail="Usuario no encontrado")
     return user
 
 
@@ -150,7 +150,7 @@ def remove_role_from_user(
     service = UserService(session)
     user = service.remove_role(id, role_slug)
     if not user:
-        raise NotFoundException(detail="User not found")
+        raise NotFoundException(detail="Usuario no encontrado")
     return user
 
 
@@ -167,7 +167,7 @@ def delete_user(
 ):
     service = UserService(session)
     if not service.delete(id):
-        raise NotFoundException(detail="User not found")
+        raise NotFoundException(detail="Usuario no encontrado")
     return {"ok": True}
 
 

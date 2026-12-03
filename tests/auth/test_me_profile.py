@@ -206,6 +206,15 @@ def test_change_password_me_too_short(client: TestClient, normal_user_headers: d
     )
     assert res.status_code == 422
 
+    # El contrato de errores no debe hacer eco de credenciales ni de internals.
+    detail = res.json()["detail"]
+    assert isinstance(detail, list)
+    for error in detail:
+        assert "input" not in error
+        assert "ctx" not in error
+    assert "InitialPass123*" not in res.text
+    assert detail[0]["msg"] == "Debe tener al menos 6 caracteres."
+
 
 def test_me_endpoints_require_authentication(client: TestClient):
     """Accessing /api/auth/me without token returns 401."""

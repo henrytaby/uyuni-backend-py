@@ -1,10 +1,13 @@
 from typing import Sequence
 from uuid import UUID
 
-from sqlmodel import Session
+from sqlmodel import Session, col, func, select
 
+from app.core.exceptions import BadRequestException
+from app.core.transactions import atomic
 from app.modules.commerce.channels.models import SalesChannel
 from app.modules.commerce.channels.repository import SalesChannelRepository
+from app.modules.commerce.sales.models import Sale
 
 
 class SalesChannelService:
@@ -32,7 +35,30 @@ class SalesChannelService:
         return self.repository.update(id, data)
 
     def delete(self, id: UUID) -> bool:
-        return self.repository.delete(id)
+        channel = self.repository.get_by_id_for_update(id)
+        if not channel:
+            return False
+
+        label = f"{channel.name} ({channel.code})"
+        sales_count = self.session.exec(
+            select(func.count(col(Sale.id))).where(Sale.channel_id == id)
+        ).one()
+
+        if sales_count > 0:
+            raise BadRequestException(
+                detail=(
+                    f"No se puede eliminar el canal '{label}' porque tiene "
+                    f"{sales_count} venta(s) asociada(s). "
+                    "Desvincule o elimine las ventas primero."
+                )
+            )
+
+        with atomic(
+            self.session,
+            f"No se puede eliminar el canal '{label}' porque tiene registros "
+            "dependientes asociados.",
+        ):
+            return self.repository.delete(id, commit=False)
 
     def count(self, search: str | None = None) -> int:
         return self.repository.count(search)

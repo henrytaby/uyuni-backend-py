@@ -8,7 +8,7 @@ from .schemas import TaskCreate, TaskUpdate
 
 
 class TaskService:
-    no_task: str = "Task not found"
+    no_task: str = "Tarea no encontrada"
 
     def __init__(self, repository: TaskRepository):
         self.repository = repository

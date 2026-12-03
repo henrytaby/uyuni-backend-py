@@ -1,4 +1,8 @@
+from unittest.mock import patch
+
+import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session
 
 
@@ -92,7 +96,7 @@ def test_create_user_duplicate_username_or_email(
         "/api/core/users/", json=dup_user_payload, headers=superuser_token_headers
     )
     assert response.status_code == 400
-    assert "Username already registered" in response.json()["detail"]
+    assert "nombre de usuario ya está registrado" in response.json()["detail"]
 
     # Try duplicate email
     dup_email_payload = {
@@ -104,7 +108,7 @@ def test_create_user_duplicate_username_or_email(
         "/api/core/users/", json=dup_email_payload, headers=superuser_token_headers
     )
     assert response.status_code == 400
-    assert "Email already registered" in response.json()["detail"]
+    assert "correo electrónico ya está registrado" in response.json()["detail"]
 
 
 def test_users_crud_requires_authentication(client: TestClient):
@@ -176,7 +180,181 @@ def test_user_roles_assignment_and_sync(
         headers=superuser_token_headers,
     )
     assert response.status_code == 400
-    assert "not found or inactive" in response.json()["detail"]
+    assert "no existe o está inactivo" in response.json()["detail"]
+
+
+def test_users_read_as_non_superuser_with_admin_role(
+    client: TestClient, session: Session, superuser_token_headers: dict
+):
+    """El slug RBAC del módulo debe coincidir con el registrado por el manifiesto."""
+    from app.core.manifests import global_manifest_registry
+
+    global_manifest_registry.sync(session)
+
+    create_payload = {
+        "username": "rbac_admin",
+        "email": "rbac_admin@example.com",
+        "password": "strongpassword123",
+        "role_slugs": ["admin"],
+    }
+    response = client.post(
+        "/api/core/users/", json=create_payload, headers=superuser_token_headers
+    )
+    assert response.status_code == 200
+
+    login_response = client.post(
+        "/api/auth/login",
+        data={"username": "rbac_admin", "password": "strongpassword123"},
+    )
+    assert login_response.status_code == 200
+    token = login_response.json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    response = client.get("/api/core/users/", headers=headers)
+    assert response.status_code == 200
+
+    response = client.get("/api/core/users/count", headers=headers)
+    assert response.status_code == 200
+
+
+def test_create_user_with_invalid_role_is_atomic(
+    client: TestClient, session: Session, superuser_token_headers: dict
+):
+    """A role validation failure must not leave a partially created user."""
+    from sqlmodel import select
+
+    from app.models.user import User
+
+    response = client.post(
+        "/api/core/users/",
+        json={
+            "username": "atomic_create",
+            "email": "atomic_create@example.com",
+            "password": "strongpassword123",
+            "role_slugs": ["ghost_role"],
+        },
+        headers=superuser_token_headers,
+    )
+
+    assert response.status_code == 400
+    assert "no existe o está inactivo" in response.json()["detail"]
+    assert (
+        session.exec(select(User).where(User.username == "atomic_create")).first()
+        is None
+    )
+
+
+def test_update_user_with_invalid_role_does_not_partially_apply(
+    client: TestClient, session: Session, superuser_token_headers: dict
+):
+    """A role validation failure must not persist other user field changes."""
+    from sqlmodel import select
+
+    from app.models.user import User
+
+    create_response = client.post(
+        "/api/core/users/",
+        json={
+            "username": "atomic_update",
+            "email": "atomic_update@example.com",
+            "password": "strongpassword123",
+            "first_name": "Original",
+        },
+        headers=superuser_token_headers,
+    )
+    assert create_response.status_code == 200
+    user_id = create_response.json()["id"]
+
+    response = client.patch(
+        f"/api/core/users/{user_id}",
+        json={"first_name": "Changed", "role_slugs": ["ghost_role"]},
+        headers=superuser_token_headers,
+    )
+
+    assert response.status_code == 400
+    assert "no existe o está inactivo" in response.json()["detail"]
+
+    session.expire_all()
+    user = session.exec(select(User).where(User.username == "atomic_update")).first()
+    assert user is not None
+    assert user.first_name == "Original"
+
+    detail_response = client.get(
+        f"/api/core/users/{user_id}", headers=superuser_token_headers
+    )
+    assert detail_response.status_code == 200
+    assert detail_response.json()["role_slugs"] == []
+
+
+def test_create_user_rolls_back_on_commit_failure(session: Session):
+    """If the final commit fails, neither the user nor its roles must persist."""
+    from sqlmodel import select
+
+    from app.core.exceptions import BadRequestException
+    from app.core.manifests import global_manifest_registry
+    from app.models.user import User
+    from app.modules.core.users.service import UserService
+
+    global_manifest_registry.sync(session)
+    service = UserService(session)
+    user = User(username="rollback_create", email="rollback_create@example.com")
+
+    with patch.object(
+        session,
+        "commit",
+        side_effect=IntegrityError("stmt", {}, Exception("boom")),
+    ):
+        with pytest.raises(BadRequestException):
+            service.create(user, "strongpassword123", role_slugs=["admin"])
+
+    assert (
+        session.exec(select(User).where(User.username == "rollback_create")).first()
+        is None
+    )
+
+
+def test_update_user_rolls_back_fields_and_roles_on_commit_failure(session: Session):
+    """A failed commit must not leave profile changes or role revocations applied."""
+    from sqlmodel import select
+
+    from app.auth.utils import get_password_hash
+    from app.core.exceptions import BadRequestException
+    from app.core.manifests import global_manifest_registry
+    from app.models.user import User, UserRole
+    from app.modules.core.users.service import UserService
+
+    global_manifest_registry.sync(session)
+
+    user = User(
+        username="rollback_update",
+        email="rollback_update@example.com",
+        password_hash=get_password_hash("strongpassword123"),
+        first_name="Original",
+    )
+    session.add(user)
+    session.commit()
+    session.refresh(user)
+
+    session.add(UserRole(user_id=user.id, role_slug="admin", is_active=True))
+    session.commit()
+
+    service = UserService(session)
+    with patch.object(
+        session,
+        "commit",
+        side_effect=IntegrityError("stmt", {}, Exception("boom")),
+    ):
+        with pytest.raises(BadRequestException):
+            service.update(user.id, {"first_name": "Changed", "role_slugs": []})
+
+    session.expire_all()
+    db_user = session.get(User, user.id)
+    assert db_user is not None
+    assert db_user.first_name == "Original"
+
+    db_role = session.exec(select(UserRole).where(UserRole.user_id == user.id)).first()
+    assert db_role is not None
+    assert db_role.is_active is True
 
 
 def test_roles_catalog_endpoints(

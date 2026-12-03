@@ -1,9 +1,12 @@
 from typing import Any, Mapping, Sequence
 from uuid import UUID
 
-from sqlmodel import Session
+from sqlmodel import Session, col, func, select
 
+from app.core.exceptions import BadRequestException
 from app.core.filters import BaseFilterParams
+from app.core.transactions import atomic
+from app.modules.commerce.product_masters.models import ProductMaster
 from app.modules.commerce.storage_locations.models import StorageLocation
 from app.modules.commerce.storage_locations.repository import (
     StorageLocationRepository,
@@ -45,7 +48,32 @@ class StorageLocationService:
         return self.repository.update(id, data)
 
     def delete(self, id: UUID) -> bool:
-        return self.repository.delete(id)
+        location = self.repository.get_by_id_for_update(id)
+        if not location:
+            return False
+
+        label = f"{location.name} ({location.code})"
+        masters_count = self.session.exec(
+            select(func.count(col(ProductMaster.id))).where(
+                ProductMaster.storage_location_id == id
+            )
+        ).one()
+
+        if masters_count > 0:
+            raise BadRequestException(
+                detail=(
+                    f"No se puede eliminar la ubicación '{label}' porque tiene "
+                    f"{masters_count} ficha(s) maestra(s) asociada(s). "
+                    "Desvincule o reubique las fichas primero."
+                )
+            )
+
+        with atomic(
+            self.session,
+            f"No se puede eliminar la ubicación '{label}' porque tiene "
+            "registros dependientes asociados.",
+        ):
+            return self.repository.delete(id, commit=False)
 
     def count(
         self,

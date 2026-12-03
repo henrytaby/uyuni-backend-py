@@ -5,6 +5,7 @@ from sqlmodel import Session, col, func, select
 
 from app.core.exceptions import BadRequestException
 from app.core.filters import BaseFilterParams
+from app.core.transactions import atomic
 from app.modules.commerce.rounds.models import InvestmentRound
 from app.modules.commerce.rounds.repository import InvestmentRoundRepository
 
@@ -55,20 +56,22 @@ class InvestmentRoundService:
             data.pop("capital_invested", None)
             data.pop("status", None)
 
-        updated = self.repository.update(id, data)
-        if updated and batches_count > 0:
-            # Asegurar sincronización exacta con lotes y ventas
-            return self.recalculate_round(id)
+        with atomic(
+            self.session,
+            "No se pudo actualizar la ronda por un conflicto de datos.",
+        ):
+            updated = self.repository.update(id, data, commit=False)
+            if updated and batches_count > 0:
+                return self.recalculate_round(id, commit=False)
         return updated
 
     def delete(self, id: UUID) -> bool:
         from app.modules.commerce.batches.models import Batch
 
-        round_obj = self.repository.get_by_id(id)
+        round_obj = self.repository.get_by_id_for_update(id)
         if not round_obj:
             return False
 
-        # Validar si tiene lotes/cajas asociadas
         batches_count = self.session.exec(
             select(func.count(col(Batch.id))).where(Batch.investment_round_id == id)
         ).one()
@@ -82,7 +85,13 @@ class InvestmentRoundService:
                 )
             )
 
-        return self.repository.delete(id)
+        round_label = f"{round_obj.name} ({round_obj.code})"
+        with atomic(
+            self.session,
+            f"No se puede eliminar la ronda '{round_label}' porque tiene "
+            "registros dependientes asociados.",
+        ):
+            return self.repository.delete(id, commit=False)
 
     def count(
         self,
@@ -118,7 +127,9 @@ class InvestmentRoundService:
         )
         return float(self.session.exec(sales_stmt).one())
 
-    def recalculate_round(self, round_id: UUID) -> InvestmentRound | None:
+    def recalculate_round(
+        self, round_id: UUID, *, commit: bool = True
+    ) -> InvestmentRound | None:
         """
         Recalcula automáticamente el capital invertido y el estado de la ronda
         a partir de sus lotes asociados (commerce_batch) y ventas cobradas.
@@ -176,8 +187,11 @@ class InvestmentRoundService:
             round_obj.status = "ACTIVE"
 
         self.session.add(round_obj)
-        self.session.commit()
-        self.session.refresh(round_obj)
+        if commit:
+            self.session.commit()
+            self.session.refresh(round_obj)
+        else:
+            self.session.flush()
         return round_obj
 
     def get_round_metrics(self, round_id: UUID) -> dict | None:

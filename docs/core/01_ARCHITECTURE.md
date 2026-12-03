@@ -60,7 +60,7 @@ flowchart TD
 - **Email (Correo Electrónico):**
   - Validador estricto RFC 5322 (`EmailStr`): Obliga a tener un formato de email real con dominio y TLD válido.
   - Normalización: Se limpia de espacios y se normaliza a minúsculas automáticamente (`lower().strip()`).
-- **Contraseña:** Mínimo 6 caracteres tanto en creación como en actualización.
+- **Contraseña:** Mínimo 6 caracteres en creación. En actualización, si se envía una contraseña no vacía debe tener mínimo 6 caracteres; una cadena vacía se ignora y no modifica la credencial.
 - **Nombres y Apellidos:** Se limpian automáticamente de espacios innecesarios (`strip()`).
 - **Hashing Obligatorio:** Las contraseñas en texto plano nunca tocan la base de datos ni los logs de auditoría. Se procesan siempre mediante `get_password_hash` (bcrypt con salt seguro).
 

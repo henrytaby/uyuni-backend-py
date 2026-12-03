@@ -93,7 +93,7 @@ def get_product_by_sku(
     service = ProductService(session)
     product = service.get_by_sku(sku)
     if not product:
-        raise NotFoundException(detail="Product not found")
+        raise NotFoundException(detail="Producto no encontrado")
     return product
 
 
@@ -111,7 +111,7 @@ def get_product(
     service = ProductService(session)
     product = service.get_by_id(id)
     if not product:
-        raise NotFoundException(detail="Product not found")
+        raise NotFoundException(detail="Producto no encontrado")
     return product
 
 
@@ -130,7 +130,7 @@ def update_product(
     service = ProductService(session)
     product = service.update(id, data.model_dump(exclude_unset=True))
     if not product:
-        raise NotFoundException(detail="Product not found")
+        raise NotFoundException(detail="Producto no encontrado")
     return product
 
 
@@ -147,8 +147,8 @@ def delete_product(
 ):
     service = ProductService(session)
     if not service.delete(id):
-        raise NotFoundException(detail="Product not found")
-    return {"message": "Product deleted successfully"}
+        raise NotFoundException(detail="Producto no encontrado")
+    return {"message": "Producto eliminado correctamente"}
 
 
 @router.get("/{id}/images", response_model=list[ProductMasterImageRead])

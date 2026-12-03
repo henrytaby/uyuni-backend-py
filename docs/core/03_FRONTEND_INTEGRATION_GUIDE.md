@@ -139,12 +139,19 @@ GET /api/core/users/?offset=0&limit=15&sort_by=created_at&sort_order=desc&search
 
 #### Parámetros de Consulta (Query Params):
 - `offset`: Número de registros a omitir (default: `0`).
-- `limit`: Tamaño de la página (default: `100`, sugerido UI: `15`).
-- `sort_by`: Campo para ordenar (`username`, `email`, `created_at`, `city`).
-- `sort_order`: Dirección (`asc` o `desc`).
+- `limit`: Tamaño de la página (default: `100`, sugerido UI: `15`, máximo `500`).
+- `sort_by`: Campo para ordenar. Whitelist: `id`, `username`, `email`, `first_name`, `last_name`, `phone`, `country`, `city`, `is_active`, `is_superuser`, `is_verified`, `created_at`, `updated_at`, `last_login_at`. Un campo no soportado se ignora.
+- `sort_order`: Dirección (`asc` o `desc`); un valor inválido devuelve `422`.
 - `search`: Texto para búsqueda global insensible a mayúsculas en `["username", "email", "first_name", "last_name", "phone", "city"]`.
 - `is_active`: Filtrar por usuarios activos (`true`/`false`).
 - `is_superuser`: Filtrar por superusuarios (`true`/`false`).
+- `is_verified`: Filtrar por usuarios con email verificado (`true`/`false`).
+- `country`: Filtrar por código de país (ej. `BO`).
+- `city`: Filtrar por ciudad (coincidencia parcial `ILIKE`).
+- `created_from`: Fecha mínima de creación (`YYYY-MM-DD`).
+- `created_to`: Fecha máxima de creación (`YYYY-MM-DD`, incluye todo el día).
+
+> `GET /api/core/users/count` acepta los mismos filtros de consulta (`search`, `is_active`, `is_superuser`, `is_verified`, `country`, `city`, `created_from`, `created_to`).
 
 #### Respuesta de Ejemplo:
 ```json
@@ -298,8 +305,9 @@ GET /api/core/users/{id}/logins?offset=0&limit=10&is_successful=true
 
 #### Conteo de Inicios de Sesión:
 ```http
-GET /api/core/users/{id}/logins/count
+GET /api/core/users/{id}/logins/count?is_successful=true
 ```
+Acepta el mismo filtro opcional `is_successful` que el listado.
 ```json
 {
   "total": 15
@@ -359,6 +367,11 @@ export class UserService {
     sortBy?: string;
     sortOrder?: 'asc' | 'desc';
     isActive?: boolean;
+    isVerified?: boolean;
+    country?: string;
+    city?: string;
+    createdFrom?: string;
+    createdTo?: string;
   }): Observable<UserDetail[]> {
     let httpParams = new HttpParams()
       .set('offset', params.offset ?? 0)
@@ -368,15 +381,33 @@ export class UserService {
     if (params.sortBy) httpParams = httpParams.set('sort_by', params.sortBy);
     if (params.sortOrder) httpParams = httpParams.set('sort_order', params.sortOrder);
     if (params.isActive !== undefined) httpParams = httpParams.set('is_active', params.isActive);
+    if (params.isVerified !== undefined) httpParams = httpParams.set('is_verified', params.isVerified);
+    if (params.country) httpParams = httpParams.set('country', params.country);
+    if (params.city) httpParams = httpParams.set('city', params.city);
+    if (params.createdFrom) httpParams = httpParams.set('created_from', params.createdFrom);
+    if (params.createdTo) httpParams = httpParams.set('created_to', params.createdTo);
 
-    return this.http.get<UserDetail[]>(this.apiUrl, { params: httpParams });
+    return this.http.get<UserDetail[]>(`${this.apiUrl}/`, { params: httpParams });
   }
 
   // 2. Conteo total
-  countUsers(search?: string, isActive?: boolean): Observable<{ total: number }> {
+  countUsers(params: {
+    search?: string;
+    isActive?: boolean;
+    isVerified?: boolean;
+    country?: string;
+    city?: string;
+    createdFrom?: string;
+    createdTo?: string;
+  } = {}): Observable<{ total: number }> {
     let httpParams = new HttpParams();
-    if (search) httpParams = httpParams.set('search', search);
-    if (isActive !== undefined) httpParams = httpParams.set('is_active', isActive);
+    if (params.search) httpParams = httpParams.set('search', params.search);
+    if (params.isActive !== undefined) httpParams = httpParams.set('is_active', params.isActive);
+    if (params.isVerified !== undefined) httpParams = httpParams.set('is_verified', params.isVerified);
+    if (params.country) httpParams = httpParams.set('country', params.country);
+    if (params.city) httpParams = httpParams.set('city', params.city);
+    if (params.createdFrom) httpParams = httpParams.set('created_from', params.createdFrom);
+    if (params.createdTo) httpParams = httpParams.set('created_to', params.createdTo);
     return this.http.get<{ total: number }>(`${this.apiUrl}/count`, { params: httpParams });
   }
 
@@ -387,7 +418,7 @@ export class UserService {
 
   // 4. Crear usuario
   createUser(payload: UserCreatePayload): Observable<UserDetail> {
-    return this.http.post<UserDetail>(this.apiUrl, payload);
+    return this.http.post<UserDetail>(`${this.apiUrl}/`, payload);
   }
 
   // 5. Actualizar usuario

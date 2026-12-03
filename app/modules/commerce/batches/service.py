@@ -7,6 +7,7 @@ from sqlalchemy.orm import selectinload
 from sqlmodel import Session, col, func, select
 
 from app.core.filters import BaseFilterParams
+from app.core.transactions import atomic
 from app.modules.commerce.batches.models import Batch
 from app.modules.commerce.batches.repository import BatchRepository
 from app.modules.commerce.batches.schemas import (
@@ -23,13 +24,30 @@ class BatchService:
         self.session = session
         self.repository = BatchRepository(session)
 
-    def _sync_round(self, round_id: UUID | None) -> None:
+    def _sync_round(self, round_id: UUID | None, *, commit: bool = True) -> None:
         if round_id:
             from app.modules.commerce.rounds.service import InvestmentRoundService
 
-            InvestmentRoundService(self.session).recalculate_round(round_id)
+            InvestmentRoundService(self.session).recalculate_round(
+                round_id, commit=commit
+            )
+
+    def _require_round(self, round_id: UUID | None) -> None:
+        from app.core.exceptions import BadRequestException
+        from app.modules.commerce.rounds.service import InvestmentRoundService
+
+        if not round_id:
+            raise BadRequestException(
+                detail="La caja/lote debe estar asociada a una ronda de inversión."
+            )
+        if not InvestmentRoundService(self.session).get_by_id(round_id):
+            raise BadRequestException(
+                detail=f"La ronda de inversión '{round_id}' no existe."
+            )
 
     def create(self, data: Batch) -> Batch:
+        self._require_round(data.investment_round_id)
+
         # Autogenerar código secuencial si no se ingresó
         if not data.code or not data.code.strip():
             count = self.session.exec(select(func.count(col(Batch.id)))).one()
@@ -50,9 +68,13 @@ class BatchService:
         if not data.financial_status:
             data.financial_status = "EN_RECUPERACION"
 
-        created = self.repository.create(data)
-        if created.investment_round_id:
-            self._sync_round(created.investment_round_id)
+        with atomic(
+            self.session,
+            "No se pudo crear la caja/lote por un conflicto de datos.",
+        ):
+            created = self.repository.create(data, commit=False)
+            if created.investment_round_id:
+                self._sync_round(created.investment_round_id, commit=False)
         return created
 
     def get_all(
@@ -82,6 +104,9 @@ class BatchService:
             return None
 
         old_round_id = batch.investment_round_id
+
+        if "investment_round_id" in data:
+            self._require_round(data["investment_round_id"])
 
         from app.modules.commerce.products.models import Product
 
@@ -141,29 +166,28 @@ class BatchService:
         else:
             batch.unit_cost = 0.0
 
-        self.session.add(batch)
-        self.session.commit()
+        with atomic(
+            self.session,
+            "No se pudo actualizar la caja/lote por un conflicto de datos.",
+        ):
+            self.session.add(batch)
+            self.sync_financial_status(batch.id, commit=False)
+            if batch.investment_round_id:
+                self._sync_round(batch.investment_round_id, commit=False)
+            if old_round_id and old_round_id != batch.investment_round_id:
+                self._sync_round(old_round_id, commit=False)
+
         self.session.refresh(batch)
-
-        # Sincronizar estado financiero del lote
-        self.sync_financial_status(batch.id)
-
-        if batch.investment_round_id:
-            self._sync_round(batch.investment_round_id)
-        if old_round_id and old_round_id != batch.investment_round_id:
-            self._sync_round(old_round_id)
-
         return batch
 
     def delete(self, id: UUID) -> bool:
         from app.core.exceptions import BadRequestException
         from app.modules.commerce.products.models import Product
 
-        batch = self.repository.get_by_id(id)
+        batch = self.repository.get_by_id_for_update(id)
         if not batch:
             return False
 
-        # Protección: Validar si tiene productos asociados
         prods_count = self.session.exec(
             select(func.count(col(Product.id))).where(Product.batch_id == id)
         ).one()
@@ -178,9 +202,15 @@ class BatchService:
             )
 
         round_id = batch.investment_round_id
-        deleted = self.repository.delete(id)
-        if deleted and round_id:
-            self._sync_round(round_id)
+        batch_label = f"{batch.name} ({batch.code})"
+        with atomic(
+            self.session,
+            f"No se puede eliminar la caja/lote '{batch_label}' porque tiene "
+            "registros dependientes asociados.",
+        ):
+            deleted = self.repository.delete(id, commit=False)
+            if deleted and round_id:
+                self._sync_round(round_id, commit=False)
         return deleted
 
     def count(
@@ -195,6 +225,8 @@ class BatchService:
         batch_id: UUID,
         revalue_sales: bool = True,
         force_product_counts: bool = False,
+        *,
+        commit: bool = True,
     ) -> Batch | None:
         """
         Recalcula automáticamente el conteo de ítems y costo unitario del lote
@@ -257,17 +289,20 @@ class BatchService:
             batch.unit_cost = 0.0
 
         self.session.add(batch)
-        self.session.commit()
-        self.session.refresh(batch)
+        if commit:
+            self.session.commit()
+            self.session.refresh(batch)
+        else:
+            self.session.flush()
 
         if revalue_sales:
-            self.revalue_batch_sales(batch_id, batch.unit_cost)
+            self.revalue_batch_sales(batch_id, batch.unit_cost, commit=commit)
 
         # Sincronizar estado financiero del lote
-        self.sync_financial_status(batch_id)
+        self.sync_financial_status(batch_id, commit=commit)
 
         if batch.investment_round_id:
-            self._sync_round(batch.investment_round_id)
+            self._sync_round(batch.investment_round_id, commit=commit)
 
         return batch
 
@@ -281,7 +316,7 @@ class BatchService:
             return "CASI_TABLAS"
         return "EN_RECUPERACION"
 
-    def sync_financial_status(self, batch_id: UUID) -> str:
+    def sync_financial_status(self, batch_id: UUID, *, commit: bool = True) -> str:
         """
         Calcula y actualiza automáticamente el estado financiero del lote
         (EN_RECUPERACION, CASI_TABLAS, RECUPERADO) según las ventas cobradas.
@@ -309,8 +344,11 @@ class BatchService:
         if batch.financial_status != status:
             batch.financial_status = status
             self.session.add(batch)
-            self.session.commit()
-            self.session.refresh(batch)
+            if commit:
+                self.session.commit()
+                self.session.refresh(batch)
+            else:
+                self.session.flush()
 
         return batch.financial_status
 
@@ -610,7 +648,9 @@ class BatchService:
 
         return BatchPortfolioReportRead(summary=summary, items=items)
 
-    def revalue_batch_sales(self, batch_id: UUID, new_unit_cost: float) -> int:
+    def revalue_batch_sales(
+        self, batch_id: UUID, new_unit_cost: float, *, commit: bool = True
+    ) -> int:
         """
         Revalúa todas las ventas históricas asociadas a este lote.
         Actualiza sale_item.unit_cost, net_margin, y el total_cost y net_profit.
@@ -648,7 +688,10 @@ class BatchService:
             sale.net_profit = round(sale.total_collected - recalculated_total_cost, 2)
             self.session.add(sale)
 
-        self.session.commit()
+        if commit:
+            self.session.commit()
+        else:
+            self.session.flush()
         return len(affected_sale_ids)
 
     def allocate_relative_costs(

@@ -6,6 +6,7 @@ from sqlmodel import Session, col, func, select
 from app.auth.utils import get_password_hash
 from app.core.exceptions import BadRequestException, NotFoundException
 from app.core.filters import BaseFilterParams
+from app.core.transactions import atomic
 from app.models.role import Role
 from app.models.user import User, UserLogLogin, UserRole
 from app.modules.core.users.repository import UserRepository
@@ -40,7 +41,9 @@ class UserService:
                 select(Role).where(Role.slug == slug, Role.is_active == True)  # noqa: E712
             ).first()
             if not role_obj:
-                raise BadRequestException(detail=f"Role '{slug}' not found or inactive")
+                raise BadRequestException(
+                    detail=f"El rol '{slug}' no existe o está inactivo"
+                )
             validated_roles.append(role_obj)
         return validated_roles
 
@@ -68,20 +71,18 @@ class UserService:
                 new_ur = UserRole(user_id=user_id, role_slug=slug, is_active=True)
                 self.session.add(new_ur)
 
-        self.session.commit()
-
     def create(
         self, data: User, password: str, role_slugs: list[str] | None = None
     ) -> User:
         # Check unique username
         query_username = select(User).where(User.username == data.username)
         if self.session.exec(query_username).first():
-            raise BadRequestException(detail="Username already registered")
+            raise BadRequestException(detail="El nombre de usuario ya está registrado")
 
         # Check unique email
         query_email = select(User).where(User.email == data.email)
         if self.session.exec(query_email).first():
-            raise BadRequestException(detail="Email already registered")
+            raise BadRequestException(detail="El correo electrónico ya está registrado")
 
         # Validate role_slugs if provided
         validated_roles = self._validate_role_slugs(role_slugs) if role_slugs else []
@@ -89,18 +90,19 @@ class UserService:
         # Set password hash
         data.password_hash = get_password_hash(password)
 
-        created_user = self.repository.create(data)
-
-        # Assign roles
-        if validated_roles:
-            for r in validated_roles:
-                user_role = UserRole(
-                    user_id=created_user.id,
-                    role_slug=r.slug,
-                    is_active=True,
+        with atomic(
+            self.session,
+            "No se pudo crear el usuario por un conflicto de datos.",
+        ):
+            created_user = self.repository.create(data, commit=False)
+            for role in validated_roles:
+                self.session.add(
+                    UserRole(
+                        user_id=created_user.id,
+                        role_slug=role.slug,
+                        is_active=True,
+                    )
                 )
-                self.session.add(user_role)
-            self.session.commit()
 
         return self.get_by_id(created_user.id) or created_user
 
@@ -132,13 +134,17 @@ class UserService:
         if "username" in data_dict and data_dict["username"] != db_user.username:
             query_username = select(User).where(User.username == data_dict["username"])
             if self.session.exec(query_username).first():
-                raise BadRequestException(detail="Username already registered")
+                raise BadRequestException(
+                    detail="El nombre de usuario ya está registrado"
+                )
 
         # Check unique email if updated
         if "email" in data_dict and data_dict["email"] != db_user.email:
             query_email = select(User).where(User.email == data_dict["email"])
             if self.session.exec(query_email).first():
-                raise BadRequestException(detail="Email already registered")
+                raise BadRequestException(
+                    detail="El correo electrónico ya está registrado"
+                )
 
         # Handle password hashing
         if "password" in data_dict:
@@ -155,12 +161,16 @@ class UserService:
             target_role_slugs = raw_slugs if raw_slugs is not None else []
             self._validate_role_slugs(target_role_slugs)
 
-        updated_user = self.repository.update(id, data_dict)
-        if not updated_user:
-            return None
+        with atomic(
+            self.session,
+            "No se pudo actualizar el usuario por un conflicto de datos.",
+        ):
+            updated_user = self.repository.update(id, data_dict, commit=False)
+            if not updated_user:
+                return None
 
-        if sync_roles:
-            self._sync_user_roles(updated_user.id, target_role_slugs)
+            if sync_roles:
+                self._sync_user_roles(updated_user.id, target_role_slugs)
 
         return self.get_by_id(updated_user.id)
 
@@ -178,19 +188,22 @@ class UserService:
             )
         ).first()
 
-        if existing:
-            if not existing.is_active:
-                existing.is_active = True
-                self.session.add(existing)
-                self.session.commit()
-        else:
-            new_ur = UserRole(
-                user_id=user_id,
-                role_slug=role_slug,
-                is_active=True,
-            )
-            self.session.add(new_ur)
-            self.session.commit()
+        with atomic(
+            self.session,
+            "No se pudo asignar el rol por un conflicto de datos.",
+        ):
+            if existing:
+                if not existing.is_active:
+                    existing.is_active = True
+                    self.session.add(existing)
+            else:
+                self.session.add(
+                    UserRole(
+                        user_id=user_id,
+                        role_slug=role_slug,
+                        is_active=True,
+                    )
+                )
 
         return self.get_by_id(user_id)
 
@@ -207,10 +220,13 @@ class UserService:
             )
         ).first()
 
-        if existing:
-            existing.is_active = False
-            self.session.add(existing)
-            self.session.commit()
+        with atomic(
+            self.session,
+            "No se pudo revocar el rol por un conflicto de datos.",
+        ):
+            if existing:
+                existing.is_active = False
+                self.session.add(existing)
 
         return self.get_by_id(user_id)
 
@@ -236,7 +252,7 @@ class UserService:
     ) -> Sequence[UserLogLogin]:
         db_user = self.get_by_id(user_id)
         if not db_user:
-            raise NotFoundException(detail="User not found")
+            raise NotFoundException(detail="Usuario no encontrado")
 
         query = select(UserLogLogin).where(UserLogLogin.user_id == user_id)
         if is_successful is not None:
@@ -255,7 +271,7 @@ class UserService:
     ) -> int:
         db_user = self.get_by_id(user_id)
         if not db_user:
-            raise NotFoundException(detail="User not found")
+            raise NotFoundException(detail="Usuario no encontrado")
 
         query = select(func.count(col(UserLogLogin.id))).where(
             UserLogLogin.user_id == user_id
