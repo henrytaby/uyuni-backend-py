@@ -1,71 +1,31 @@
 # Technical Context - Uyuni Backend
 
-## Technology Stack
+> Reference document. Load with `@.agents/memory/techContext.md` when the task touches env vars, project structure, API endpoints, database schema, deployment, or testing commands.
 
-### Core Framework
-- **FastAPI**: Modern async Python web framework with automatic OpenAPI documentation
-- **Python 3.14.6**: Using modern type hints, pattern matching, and performance improvements
-- **Pydantic v2**: Data validation and settings management
+## Tech Stack
+- **Framework**: FastAPI (Python 3.14.6) with Pydantic v2
+- **ORM**: SQLModel (SQLAlchemy 2.0 async + Pydantic v2)
+- **DB**: PostgreSQL (prod) / SQLite (dev/test)
+- **Auth**: JWT (PyJWT) + bcrypt, access/refresh token rotation
+- **Migrations**: Alembic (never `create_all()` in prod)
+- **Logging**: structlog (context-aware, request tracing)
+- **Quality**: Ruff (lint+format), Mypy (types), pytest + pytest-asyncio
 
-### Database Layer
-- **SQLModel**: ORM combining SQLAlchemy and Pydantic
-- **PostgreSQL**: Primary database (production)
-- **SQLite**: Development/testing database
-- **Alembic**: Database migration tool
-
-### Authentication
-- **JWT**: JSON Web Tokens for stateless authentication
-- **bcrypt**: Password hashing algorithm
-- **PyJWT**: JWT encoding/decoding library
-
-### Code Quality
-- **Ruff**: Fast Python linter (replaces flake8, isort)
-- **Mypy**: Static type checker
-- **pytest**: Testing framework
-- **pytest-asyncio**: Async test support
-
-### Logging & Observability
-- **structlog**: Structured logging library
-- Context-aware logging with request tracing
-
-## Development Setup
-
-### Prerequisites
+## Dev Setup
 ```bash
-Python 3.14.6
-PostgreSQL 14+ (or SQLite for development)
-```
-
-### Installation
-```bash
-# Create virtual environment
 python3.14 -m venv venv
 source venv/bin/activate
-
-# Install dependencies
 pip install -r requirements.txt
-
-# Set up environment variables
 cp .env.example .env
-# Edit .env with your configuration
-
-# Run database migrations
 venv/bin/alembic upgrade head
-
-# Start development server
 venv/bin/uvicorn app.main:app --reload
 ```
+All Python tools MUST run with `venv/bin/` prefix: `venv/bin/pytest`, `venv/bin/ruff`, `venv/bin/mypy`, `venv/bin/alembic`, `venv/bin/python`. Never bare names.
 
-### Virtual Environment
-- The project uses a **venv** located at `venv/` in the project root
-- **All Python commands must be run inside the venv** — use `venv/bin/<tool>` to execute tools
-- Examples: `venv/bin/pytest`, `venv/bin/ruff`, `venv/bin/mypy`, `venv/bin/alembic`, `venv/bin/python`
-- Never run Python tools without the venv prefix (e.g., do NOT run bare `pytest`, `ruff`, `mypy`, `alembic`)
-- To activate interactively: `source venv/bin/activate`
+## Environment Variables
 
-### Environment Variables
 | Variable | Description | Default |
-|----------|-------------|---------|
+|---|---|---|
 | `PROJECT_NAME` | Application name | `"Uyuni-BackEnd"` |
 | `VERSION` | API version | `"v1"` |
 | `PORT` | Server port | `8000` |
@@ -79,141 +39,144 @@ venv/bin/uvicorn app.main:app --reload
 | `SECURITY_LOGIN_MAX_ATTEMPTS` | Failed attempts before lockout | `5` |
 | `SECURITY_LOCKOUT_MINUTES` | Account lockout duration (minutes) | `15` |
 | `TIME_ZONE` | UTC offset | **Required** |
-| `ENABLE_ACCESS_AUDIT` | Enable HTTP access logging to database (`audit_log`) | `False` |
+| `ENABLE_ACCESS_AUDIT` | Enable HTTP access logging to DB (`audit_log`) | `False` |
 | `ENABLE_DATA_AUDIT` | Enable CDC audit logging for data mutations | `True` |
 | `ENABLE_ACCESS_LOGS` | Master switch for access logging | `True` |
 | `ACCESS_LOGS_ONLY_ERRORS` | Only log 4xx/5xx responses | `False` |
+| `AUDIT_EXCLUDED_PATHS` | Paths excluded from audit | `[...]` |
+| `AUDIT_LOG_EXCLUDE_STATUS_CODES` | Status codes excluded from audit log | `[404]` |
+| `AUDIT_LOG_INCLUDED_METHODS` | HTTP methods included in audit log | `["GET","POST","PUT","PATCH","DELETE"]` |
 
 ## Project Structure
-
 ```
 uyuni-backend-py/
 ├── app/
-│   ├── auth/              # Authentication module
-│   │   ├── dependencies.py    # FastAPI dependencies
-│   │   ├── permissions.py     # RBAC permission checking
-│   │   ├── routers.py         # Auth endpoints
-│   │   ├── schemas.py         # Request/response schemas
-│   │   ├── service.py         # Business logic
-│   │   └── utils.py           # Password/token utilities
+│   ├── auth/              # Auth module (routers, service, utils, permissions, dependencies, schemas)
 │   ├── core/              # Core utilities
-│   │   ├── audit/             # Audit logging system
-│   │   ├── config.py          # Settings/configuration
-│   │   ├── db.py              # Database connection
-│   │   ├── exceptions.py      # Custom exceptions
-│   │   ├── handlers.py        # Exception handlers
-│   │   ├── logging.py         # Logging configuration
-│   │   ├── repository.py      # Base repository pattern
-│   │   └── routers.py         # Health check endpoint
-│   ├── models/            # Database models (user, role, module, audit, mixins)
+│   │   ├── audit/         # Audit logging system
+│   │   ├── catalogs/      # Dynamic catalogs registry
+│   │   ├── manifests/     # Domain manifest registry
+│   │   ├── storage/       # Cloudinary + asset deletion
+│   │   ├── config.py      # Settings (Pydantic BaseSettings)
+│   │   ├── db.py          # Async engine + session
+│   │   ├── exceptions.py  # CustomException hierarchy
+│   │   ├── handlers.py    # Global exception handlers
+│   │   ├── logging.py     # structlog configuration
+│   │   ├── repository.py  # BaseRepository[T]
+│   │   ├── filters.py     # Unified Declarative Filtering (MANDATORY)
+│   │   ├── network.py     # IP extraction, request context
+│   │   ├── transactions.py
+│   │   └── routers.py     # Health check
+│   ├── models/            # Core SQLModel entities (user, role, module, audit, mixins)
 │   ├── modules/           # Domain modules
-│   │   ├── commerce/          # Commerce domain (products, batches, sales, catalogs)
-│   │   ├── core/              # Core business domain (users, configuration)
-│   │   └── tasks/             # Task management
-│   ├── util/              # Utility functions
-│   └── main.py            # FastAPI application entry
-├── alembic/               # Database migrations
-├── tests/                 # Test suite
+│   │   ├── commerce/      # Commerce domain
+│   │   ├── core/          # Core business domain (users)
+│   │   └── tasks/         # Task management
+│   ├── util/
+│   └── main.py
+├── alembic/               # Migrations
+├── tests/                 # Test suite (conftest.py + test_*.py + auth/)
 ├── docs/                  # Documentation
-├── seeds/                 # Database seed scripts
-└── scripts/               # Utility scripts
-    ├── archive_audit.py       # Archive and prune old audit logs
-    ├── demo_audit.py          # Audit system demonstration
-    └── reset_db_schema.py     # Reset database schema
+├── seeds/                 # DB seed scripts (users, modules)
+└── scripts/               # Utility scripts (sync_siger, sync_sheets_novabox, archive_audit, etc.)
 ```
 
 ## API Endpoints
 
-### Authentication
-- `POST /auth/login` - User login
-- `POST /auth/refresh` - Refresh access token
-- `POST /auth/logout` - User logout
-- `GET /auth/me` - Current user info
-- `PUT /auth/role` - Set active role
+### Auth (`/auth`)
+- `POST /auth/login` — login
+- `POST /auth/refresh` — refresh access token
+- `POST /auth/logout` — logout (token blacklist)
+- `GET /auth/me` — current user info
+- `PUT /auth/role` — set active role
 
-### Commerce Module
-- `/commerce/products` - Product SKUs CRUD, pricing overrides, status transitions & real warehouse images (`/images`)
-- `/commerce/product-masters` - Master product catalog definitions
-- `/commerce/batches` - Import batches and landed cost control
-- `/commerce/sales` - Atomic sales and items
-- `/commerce/categories` - Product categories CRUD
-- `/commerce/channels` - Sales channels CRUD
-- `/commerce/live-baskets` - Live baskets CRUD
-- `/commerce/rounds` - Investment rounds CRUD
-- `/commerce/catalogs` - Dynamic catalogs hub
+### Commerce (`/commerce`)
+- `/commerce/products` — product SKUs CRUD, pricing overrides, status transitions, real warehouse images (`/images`)
+- `/commerce/product-masters` — master product catalog definitions, multi-image gallery, multi-portal external links
+- `/commerce/batches` — import batches and landed cost control
+- `/commerce/sales` — atomic sales and items
+- `/commerce/categories` — product categories CRUD
+- `/commerce/channels` — sales channels CRUD
+- `/commerce/storage-locations` — storage locations CRUD
+- `/commerce/rounds` — investment rounds CRUD + metrics + recalculate
+- `/commerce/catalogs` — dynamic catalogs hub
+- `/commerce/assistant/chat` — AI copilot
 
-### Core Module
-- `/core/users` - User accounts CRUD, search, and count
+### Core (`/core`)
+- `/core/users` — user accounts CRUD, search, count
 
-### Tasks Module
-- `/tasks/tasks` - Task CRUD
+### Tasks (`/tasks`)
+- `/tasks/tasks` — task CRUD
 
-### Dynamic Catalogs Engine
-- `GET /api/catalogs/{name}` - Dynamic catalog selector
-- `POST /api/catalogs/bulk` - High-performance batch catalog loader
+### Dynamic Catalogs (`/api/catalogs`)
+- `GET /api/catalogs/{name}` — dynamic selector
+- `POST /api/catalogs/bulk` — high-performance batch loader
 
-## Database Schema (Singular Table Naming Convention)
+## Database Schema (Singular Table Naming — MANDATORY)
 
-### Core Tables
-- `user` - User accounts & authentication
-- `role` - User roles
-- `user_role` - User-role mappings
-- `role_module` - Role-permission mappings
-- `module` - System modules
-- `module_group` - System module groups
-- `user_revoked_token` - Blacklisted revoked tokens
-- `user_log_login` - User login security audit
+### Core
+- `user` — accounts & authentication
+- `role` — user roles
+- `user_role` — user-role mappings
+- `role_module` — role-permission mappings
+- `module` — system modules
+- `module_group` — system module groups
+- `user_revoked_token` — blacklisted revoked tokens
+- `user_log_login` — login security audit
+- `task` — operational tasks
+- `audit_log` — CDC change records
 
-### Audit Table
-- `audit_log` - CDC change records
+### Commerce
+- `commerce_product` — individual SKUs (physical units per batch, `published_price`, `minimum_price`, `cost_price`, `condition`, `merma`)
+- `commerce_product_master` — master definitions (`item_number` auto-generated, `published_price`, `minimum_price`, `official_price`, marketing, specs)
+- `commerce_product_master_image` — multi-photo gallery (Cloudinary, `image_type: CATALOG|REAL|MARKETING|BANNER`, `is_public`, `is_cover`, `sort_order`)
+- `commerce_product_master_external_link` — multi-portal links (`link_type: REFERENCE|MARKETPLACE`, auto `detect_portal`, `is_public`, `is_primary`)
+- `commerce_batch` — import containers & boxes (`costing_method: WEIGHTED_RETAIL|SPECIFIC_ITEM|FLAT_AVERAGE`)
+- `commerce_sale` — sales transactions
+- `commerce_sale_item` — items sold per transaction
+- `commerce_category` — product categories
+- `commerce_channel` — sales channels
+- `commerce_storage_location` — storage locations (renamed from `live_basket`)
+- `commerce_investment_round` — investment rounds
+- `pending_asset_deletion` — outbox for async asset cleanup
 
-### Commerce Tables
-- `commerce_product` - Individual product SKUs (physical units per batch, published_price, minimum_price, cost_price, condition, merma)
-- `commerce_product_master` - Master product definitions (item_number, prices, marketing, specs)
-- `commerce_product_master_image` - Unified product images & multimedia gallery (Cloudinary, CATALOG and REAL warehouse photos with is_public visibility)
-- `commerce_product_master_external_link` - Multi-link external references (Amazon, eBay, Alibaba) and marketplace listings (Facebook Marketplace, Liz/Henry multiple posts) with `link_type` ('REFERENCE' / 'MARKETPLACE'), auto portal detection, is_public catalog visibility flag and primary link sync
-- `commerce_batch` - Import containers & boxes
-- `commerce_sale` - Sales transactions
-- `commerce_sale_item` - Items sold per transaction
-- `commerce_category` - Product categories
-- `commerce_channel` - Sales channels
-- `commerce_live_basket` - Live sales baskets
-- `commerce_investment_round` - Investment rounds
+## Deployment Options
+- **Vercel Serverless**: `vercel.json` routing, env vars via dashboard, migrations run separately.
+- **Render**: `render.yaml`, SPA rewrites, Brotli, IP extraction.
+- **VPS Ubuntu**: Certbot (rate-limit mitigation), Cloudflare, ZeroSSL.
+- **Docker**: `Dockerfile` provided.
 
-### Tasks Table
-- `task` - Operational tasks
-
-## Deployment
-
-### Vercel Serverless
-The application is configured for Vercel serverless deployment:
-- `vercel.json` contains routing configuration
-- Environment variables set via Vercel dashboard
-- Migrations run separately (not on each deploy)
-
-### Production Considerations
-1. Use Alembic migrations (not `create_all()`)
-2. Configure connection pooling
-3. Set up proper CORS origins
-4. Enable HTTPS only
-5. Configure rate limiting
-6. Set up monitoring and alerting
+Production checklist: Alembic migrations only, connection pooling, proper CORS, HTTPS, rate limiting, monitoring/alerting.
 
 ## Testing
-
-### Run Tests
 ```bash
-# Run all tests
-venv/bin/pytest
-
-# Run with coverage
-venv/bin/pytest --cov=app
-
-# Run specific test file
-venv/bin/pytest tests/test_rbac.py
+venv/bin/pytest                                  # all tests
+venv/bin/pytest --cov=app                        # with coverage
+venv/bin/pytest tests/test_rbac.py               # specific file
+venv/bin/pytest tests/test_commerce.py -q --tb=short --disable-warnings
 ```
+- `tests/conftest.py` — fixtures and test config
+- `tests/test_*.py` — integration tests
+- `tests/auth/` — auth-specific tests
 
-### Test Structure
-- `tests/conftest.py` - Fixtures and test configuration
-- `tests/test_*.py` - Integration tests
-- `tests/auth/` - Authentication-specific tests
+## Reference Documentation
+- `docs/RBAC_GUIDE.md` · `docs/AUTHENTICATION_GUIDE.md` · `docs/AUTH_ANALYSIS.md`
+- `docs/ALEMBIC_GUIDE.md` · `docs/AUDIT_GUIDE.md`
+- `docs/CORE_MODULE_GUIDE.md` · `docs/COMMERCE_MODULE_GUIDE.md`
+- `docs/DESIGN_PATTERNS_GUIDE.md` · `docs/SOLID_GUIDE.md` · `docs/QUERY_SYSTEM_GUIDE.md`
+- `docs/DEVELOPER_GUIDE.md` · `docs/CODE_STANDARDS_REVIEW.md` · `docs/QUALITY_GUIDE.md`
+- `docs/EXCEPTION_HANDLING_GUIDE.md` · `docs/OBSERVABILITY_GUIDE.md`
+- `docs/FRONTEND_AUTH_GUIDE.md` · `docs/TESTING_GUIDE.md`
+- `docs/PROJECT_ANALYSIS.md` · `docs/PROJECT_ANALYSIS_REVIEW.md`
+- `docs/commerce/*` · `docs/core/*` · `docs/sales/*` · `docs/deployment/*` · `docs/manuales/*` · `docs/developer_guide/*`
+
+## Utility Scripts
+- `scripts/archive_audit.py` — archive and prune old audit logs (cold storage)
+- `scripts/demo_audit.py` — audit system demo
+- `scripts/reset_db_schema.py` — reset DB schema
+- `scripts/sync_siger.py` — ETL sync from Siger
+- `scripts/sync_sheets_novabox.py` — ETL sync from Google Sheets
+- `scripts/replicate_local_to_neon.py` — replicate local DB to Neon
+- `scripts/migrate_to_product_masters.py` — migration helper
+- `scripts/upload_catalog_images.py` — bulk image upload
+- `scripts/process_asset_deletions.py` — process pending asset deletion outbox
