@@ -1,10 +1,13 @@
-from typing import Any
+from typing import Any, cast
+from uuid import UUID
 
-from sqlmodel import Session, col, or_
+from sqlalchemy.orm import selectinload
+from sqlmodel import Session, col, or_, select
 
 from app.core.filters import FilterOp, FilterSpec, accent_insensitive_ilike
 from app.core.repository import BaseRepository
 from app.modules.commerce.constants import parse_search_int
+from app.modules.commerce.products.models import Product
 from app.modules.commerce.sales.models import Sale, SaleItem
 
 
@@ -40,6 +43,20 @@ class SaleRepository(BaseRepository[Sale]):
 
     def __init__(self, session: Session):
         super().__init__(session, Sale)
+
+    def _base_select_statement(self) -> Any:
+        """Precarga ítems, productos, fichas maestras y canal (evita N+1)."""
+        return select(Sale).options(
+            selectinload(Sale.items)  # type: ignore[arg-type]
+            .selectinload(SaleItem.product)  # type: ignore[arg-type]
+            .selectinload(Product.master_product),  # type: ignore[arg-type]
+            selectinload(Sale.sales_channel),  # type: ignore[arg-type]
+        )
+
+    def get_with_details(self, id: UUID) -> Sale | None:
+        """Obtiene una venta con todas sus relaciones de lectura precargadas."""
+        statement = self._base_select_statement().where(col(Sale.id) == id)
+        return cast("Sale | None", self.session.exec(statement).first())
 
     def _apply_search(self, statement: Any, search: str | None = None) -> Any:
         if not search:

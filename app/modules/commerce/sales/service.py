@@ -3,12 +3,12 @@ from typing import Any, Mapping, Sequence
 from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import selectinload
 from sqlmodel import Session, col, or_, select
 
 from app.core.exceptions import BadRequestException, NotFoundException
 from app.core.filters import BaseFilterParams, accent_insensitive_ilike
 from app.core.transactions import atomic
-from app.modules.commerce.batches.models import Batch
 from app.modules.commerce.constants import parse_search_int
 from app.modules.commerce.product_masters.models import ProductMaster
 from app.modules.commerce.product_masters.repository import (
@@ -69,13 +69,16 @@ class SaleService:
                 detail="Una venta debe contener al menos un producto."
             )
 
+        products = self._load_products_by_ids(
+            {item_data.product_id for item_data in items_data}
+        )
         prepared_items: list[dict[str, Any]] = []
         total_items_price = 0.0
         total_cost = 0.0
         requested_by_product: dict[UUID, int] = {}
 
         for item_data in items_data:
-            product = self.session.get(Product, item_data.product_id)
+            product = products.get(item_data.product_id)
             if not product:
                 raise NotFoundException(
                     detail=f"Producto con ID '{item_data.product_id}' no encontrado"
@@ -106,13 +109,10 @@ class SaleService:
                 )
                 raise BadRequestException(detail=msg)
 
-            unit_cost = 0.0
             if product.cost_price is not None:
                 unit_cost = product.cost_price
-            elif product.batch_id:
-                batch = self.session.get(Batch, product.batch_id)
-                if batch:
-                    unit_cost = batch.unit_cost
+            else:
+                unit_cost = product.batch.unit_cost if product.batch else 0.0
 
             item_total_price = round(item_data.unit_price * item_data.quantity, 2)
             item_total_cost = round(unit_cost * item_data.quantity, 2)
@@ -139,14 +139,36 @@ class SaleService:
         """Recalcula available_quantity y status físico tras modificar sold_quantity."""
         product.recompute_stock_and_status()
 
-    def _collect_batch_round_ids(
-        self, product: Product, batch_ids: set[UUID], round_ids: set[UUID]
+    @staticmethod
+    def _product_load_options(*, with_images: bool = False) -> list[Any]:
+        """Opciones de eager-load de Product compartidas por los paths de venta."""
+        master_option: Any = selectinload(Product.master_product)  # type: ignore[arg-type]
+        if with_images:
+            master_option = master_option.selectinload(
+                ProductMaster.images  # type: ignore[arg-type]
+            )
+        return [master_option, selectinload(Product.batch)]  # type: ignore[arg-type]
+
+    def _load_products_by_ids(self, ids: set[UUID]) -> dict[UUID, Product]:
+        """Carga productos con ficha maestra y lote en 3 queries fijas (sin N+1)."""
+        if not ids:
+            return {}
+        stmt = (
+            select(Product)
+            .where(col(Product.id).in_(ids))
+            .options(*self._product_load_options())
+        )
+        return {product.id: product for product in self.session.exec(stmt).all()}
+
+    @staticmethod
+    def _register_affected(
+        product: Product, batch_ids: set[UUID], round_ids: set[UUID]
     ) -> None:
+        """Acumula lote y ronda afectados usando el lote ya precargado."""
         if product.batch_id:
             batch_ids.add(product.batch_id)
-            batch = self.session.get(Batch, product.batch_id)
-            if batch and batch.investment_round_id:
-                round_ids.add(batch.investment_round_id)
+            if product.batch and product.batch.investment_round_id:
+                round_ids.add(product.batch.investment_round_id)
 
     def _restore_items_stock(
         self, sale_items: Sequence[SaleItem]
@@ -154,13 +176,14 @@ class SaleService:
         """Devuelve al almacén las unidades vendidas de los ítems indicados."""
         batch_ids: set[UUID] = set()
         round_ids: set[UUID] = set()
+        products = self._load_products_by_ids({item.product_id for item in sale_items})
         for item in sale_items:
-            product = self.session.get(Product, item.product_id)
+            product = products.get(item.product_id)
             if product:
                 product.sold_quantity = max(0, product.sold_quantity - item.quantity)
                 self._recompute_product_stock(product)
                 self.session.add(product)
-                self._collect_batch_round_ids(product, batch_ids, round_ids)
+                self._register_affected(product, batch_ids, round_ids)
         return batch_ids, round_ids
 
     def _apply_prepared_items(
@@ -185,7 +208,7 @@ class SaleService:
             product.sold_quantity += p_item["quantity"]
             self._recompute_product_stock(product)
             self.session.add(product)
-            self._collect_batch_round_ids(product, batch_ids, round_ids)
+            self._register_affected(product, batch_ids, round_ids)
         return batch_ids, round_ids
 
     def _sync_affected_batches_and_rounds(
@@ -310,8 +333,7 @@ class SaleService:
                 affected_batch_ids, affected_round_ids, commit=False
             )
 
-        self.session.refresh(sale)
-        return sale
+        return self._reload_sale(sale)
 
     @staticmethod
     def _parse_optional_uuid(value: str) -> UUID | None:
@@ -402,8 +424,11 @@ class SaleService:
         )
 
     def get_by_id(self, id: UUID) -> Sale | None:
-        statement = select(Sale).where(Sale.id == id)
-        return self.session.exec(statement).first()
+        return self.repository.get_with_details(id)
+
+    def _reload_sale(self, sale: Sale) -> Sale:
+        """Recarga la venta con relaciones precargadas para serializar sin N+1."""
+        return self.get_by_id(sale.id) or sale
 
     def update(self, id: UUID, data: dict) -> Sale | None:
         sale = self.repository.get_by_id(id)
@@ -429,8 +454,7 @@ class SaleService:
                 affected_batch_ids, affected_round_ids, commit=False
             )
 
-        self.session.refresh(sale)
-        return sale
+        return self._reload_sale(sale)
 
     def _normalize_sale_update(self, data: dict) -> None:
         """Normaliza fecha y canal antes de persistir la actualización."""
@@ -494,10 +518,12 @@ class SaleService:
         affected_batch_ids: set[UUID] = set()
         affected_round_ids: set[UUID] = set()
         if self._status_or_method_changed(sale, data):
-            for item in sale.items:
-                product = self.session.get(Product, item.product_id)
+            items = list(sale.items)
+            products = self._load_products_by_ids({item.product_id for item in items})
+            for item in items:
+                product = products.get(item.product_id)
                 if product:
-                    self._collect_batch_round_ids(
+                    self._register_affected(
                         product, affected_batch_ids, affected_round_ids
                     )
         return affected_batch_ids, affected_round_ids
@@ -583,6 +609,7 @@ class SaleService:
         stmt = (
             select(Product)
             .join(ProductMaster)
+            .options(*self._product_load_options(with_images=True))
             .where(
                 Product.status == "AVAILABLE",
                 Product.available_quantity > 0,

@@ -2,6 +2,7 @@ import uuid
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 from sqlmodel import Session, select
 
 from app.core.catalogs.registry import global_registry
@@ -5779,3 +5780,155 @@ def test_update_rolls_back_items_and_stock_on_late_failure(
     assert reloaded_product.available_quantity == 2
     assert {item.id for item in reloaded_sale.items} == original_item_ids
     assert reloaded_sale.total_collected == 100.0
+
+
+def test_create_sale_loads_catalog_in_constant_queries(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+):
+    """P1: el catálogo se carga en lote (sin N+1) sin importar el nº de ítems."""
+    batch = BatchService(session).create(
+        Batch(
+            code="BATCH-N1",
+            name="Lote N+1",
+            investment_round_id=make_round(session).id,
+            purchase_price=500.0,
+            freight_cost=0.0,
+            initial_items_count=10,
+            merma_items_count=0,
+        )
+    )
+
+    product_service = ProductService(session)
+    products = []
+    for index in range(5):
+        master = make_master(
+            session,
+            9100 + index,
+            f"Producto N+1 {index}",
+            official_price=120.0,
+            minimum_price=50.0,
+        )
+        products.append(
+            product_service.create(
+                Product(
+                    master_product_id=master.id,
+                    batch_id=batch.id,
+                    initial_quantity=2,
+                )
+            )
+        )
+
+    service = SaleService(session)
+    monkeypatch.setattr(
+        service, "_sync_affected_batches_and_rounds", lambda *args, **kwargs: None
+    )
+    monkeypatch.setattr(service, "_reload_sale", lambda sale: sale)
+    product_ids = [product.id for product in products]
+    session.expire_all()
+
+    statements: list[str] = []
+    engine = session.get_bind()
+
+    def _record(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", _record)
+    try:
+        service.create(
+            SaleCreate(
+                customer_name="Cliente N+1",
+                items=[
+                    SaleItemCreate(product_id=product_id, quantity=1, unit_price=100.0)
+                    for product_id in product_ids
+                ],
+            )
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", _record)
+
+    product_selects = [
+        s
+        for s in statements
+        if "commerce_product" in s and "commerce_product_master" not in s
+    ]
+    master_selects = [s for s in statements if "commerce_product_master" in s]
+    batch_selects = [s for s in statements if "commerce_batch" in s]
+
+    assert len(product_selects) <= 2, product_selects
+    assert len(master_selects) <= 2, master_selects
+    assert len(batch_selects) <= 2, batch_selects
+
+
+def test_get_sale_loads_relations_in_constant_queries(session: Session):
+    """P1b: el detalle de venta precarga ítems/productos/fichas/canal (sin N+1)."""
+    service = SaleService(session)
+    products = [
+        _make_sellable_product(session, item_number=9300 + index) for index in range(5)
+    ]
+    sale = service.create(
+        SaleCreate(
+            customer_name="Cliente Detalle N+1",
+            items=[
+                SaleItemCreate(product_id=product.id, quantity=1, unit_price=100.0)
+                for product in products
+            ],
+        )
+    )
+    sale_id = sale.id
+    session.expire_all()
+
+    statements: list[str] = []
+    engine = session.get_bind()
+
+    def _record(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", _record)
+    try:
+        loaded = service.get_by_id(sale_id)
+        assert loaded is not None
+        for item in loaded.items:
+            _ = (item.product_name, item.item_number, item.code, item.variant_name)
+        _ = loaded.channel_name
+    finally:
+        event.remove(engine, "before_cursor_execute", _record)
+
+    product_selects = [
+        s
+        for s in statements
+        if "commerce_product" in s and "commerce_product_master" not in s
+    ]
+    master_selects = [s for s in statements if "commerce_product_master" in s]
+    item_selects = [s for s in statements if "commerce_sale_item" in s]
+
+    assert len(product_selects) <= 2, product_selects
+    assert len(master_selects) <= 2, master_selects
+    assert len(item_selects) <= 2, item_selects
+
+
+def test_available_products_load_catalog_in_constant_queries(session: Session):
+    """P1b: el catálogo POS precarga ficha, imágenes y lote (sin N+1)."""
+    for index in range(5):
+        _make_sellable_product(session, item_number=9310 + index)
+
+    service = SaleService(session)
+    session.expire_all()
+
+    statements: list[str] = []
+    engine = session.get_bind()
+
+    def _record(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", _record)
+    try:
+        result = service.get_available_products(limit=10)
+        assert len(result) >= 5
+    finally:
+        event.remove(engine, "before_cursor_execute", _record)
+
+    master_selects = [s for s in statements if "commerce_product_master" in s]
+    image_selects = [s for s in statements if "commerce_product_master_image" in s]
+
+    assert len(master_selects) <= 3, master_selects
+    assert len(image_selects) <= 2, image_selects
