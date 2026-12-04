@@ -431,7 +431,7 @@ class SaleService:
         return self.get_by_id(sale.id) or sale
 
     def update(self, id: UUID, data: dict) -> Sale | None:
-        sale = self.repository.get_by_id(id)
+        sale = self.repository.get_by_id_for_update(id)
         if not sale:
             return None
 

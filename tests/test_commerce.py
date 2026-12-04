@@ -5932,3 +5932,30 @@ def test_available_products_load_catalog_in_constant_queries(session: Session):
 
     assert len(master_selects) <= 3, master_selects
     assert len(image_selects) <= 2, image_selects
+
+
+def test_update_uses_row_lock(session: Session, monkeypatch: pytest.MonkeyPatch):
+    """P3: `update` debe tomar la fila con bloqueo para evitar lost updates."""
+    product = _make_sellable_product(session, item_number=9401)
+    service = SaleService(session)
+    sale = service.create(
+        SaleCreate(
+            customer_name="Cliente Lock",
+            items=[SaleItemCreate(product_id=product.id, quantity=1, unit_price=100.0)],
+        )
+    )
+
+    locked_ids: list[uuid.UUID] = []
+    original = service.repository.get_by_id_for_update
+
+    def _spy(sale_id: uuid.UUID):
+        locked_ids.append(sale_id)
+        return original(sale_id)
+
+    monkeypatch.setattr(service.repository, "get_by_id_for_update", _spy)
+
+    updated = service.update(sale.id, {"customer_name": "Cliente Actualizado"})
+
+    assert updated is not None
+    assert updated.customer_name == "Cliente Actualizado"
+    assert locked_ids == [sale.id]
