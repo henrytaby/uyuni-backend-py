@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, List, Optional
 from uuid import UUID
 
-from sqlmodel import DateTime, Field, Relationship
+from sqlmodel import DateTime, Field, Relationship, SQLModel
 
 from app.models.base_model import BaseModel
 from app.models.mixins import AuditMixin
@@ -11,6 +11,15 @@ from app.util.datetime import get_current_time
 if TYPE_CHECKING:
     from app.modules.commerce.channels.models import SalesChannel
     from app.modules.commerce.products.models import Product
+
+
+class SaleNumberSequence(SQLModel, table=True):
+    """Contador atómico de folios para motores sin secuencias nativas."""
+
+    __tablename__ = "commerce_sale_number_sequence"
+
+    name: str = Field(primary_key=True, max_length=50)
+    last_value: int = Field(default=0)
 
 
 class Sale(BaseModel, AuditMixin, table=True):

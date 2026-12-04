@@ -2,6 +2,7 @@ from datetime import datetime
 from typing import Any, Mapping, Sequence
 from uuid import UUID
 
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, or_, select
 
 from app.core.exceptions import BadRequestException, NotFoundException
@@ -16,6 +17,7 @@ from app.modules.commerce.product_masters.repository import (
 from app.modules.commerce.products.models import Product
 from app.modules.commerce.sales.models import Sale, SaleItem
 from app.modules.commerce.sales.repository import SaleItemRepository, SaleRepository
+from app.modules.commerce.sales.sale_number import SaleNumberGenerator
 from app.modules.commerce.sales.schemas import (
     AvailableProductForSale,
     SaleCreate,
@@ -29,22 +31,11 @@ class SaleService:
         self.session = session
         self.repository = SaleRepository(session)
         self.item_repository = SaleItemRepository(session)
+        self.sale_number_generator = SaleNumberGenerator(session)
 
     def get_next_sale_number(self) -> int:
-        """Obtiene el siguiente número secuencial vía secuencia PostgreSQL."""
-        bind = self.session.get_bind()
-        if bind and bind.dialect.name == "postgresql":
-            from sqlalchemy import text
-
-            res = self.session.execute(
-                text("SELECT nextval('commerce_sale_sale_number_seq')")
-            ).scalar_one()
-            return int(res)
-
-        from sqlmodel import func, select
-
-        max_num = self.session.exec(select(func.max(Sale.sale_number))).one() or 0
-        return int(max_num) + 1
+        """Obtiene el siguiente folio de venta de forma atómica."""
+        return self.sale_number_generator.next()
 
     @staticmethod
     def _to_naive_local(dt: datetime) -> datetime:
@@ -214,85 +205,107 @@ class SaleService:
             for r_id in round_ids:
                 round_service.recalculate_round(r_id, commit=commit)
 
+    _SALE_NUMBER_MAX_ATTEMPTS = 3
+
+    @staticmethod
+    def _is_sale_number_conflict(exc: BadRequestException) -> bool:
+        """Detecta si el fallo atómico provino del UNIQUE de sale_number."""
+        cause = exc.__cause__
+        if not isinstance(cause, IntegrityError):
+            return False
+        return "sale_number" in str(cause.orig).lower()
+
     def create(self, data: SaleCreate) -> Sale:
-        # 1. Validation & Pre-computation phase
-        prepared_items, total_items_price, total_cost = self._prepare_sale_items(
-            data.items, data.allow_below_minimum
-        )
+        """Registra una venta de forma atómica y reintenta ante colisión de folio.
 
-        # 2. Determine final financial totals
-        final_collected = (
-            data.total_collected
-            if data.total_collected is not None
-            else round(total_items_price, 2)
-        )
-        store_delivery = (
-            data.delivery_cost if data.delivery_cost_paid_by == "STORE" else 0.0
-        )
-        net_profit = round(final_collected - total_cost - store_delivery, 2)
+        El número de venta lo asigna siempre el backend, nunca el cliente.
+        """
+        for attempt in range(self._SALE_NUMBER_MAX_ATTEMPTS):
+            try:
+                return self._create_once(data)
+            except BadRequestException as exc:
+                if not self._is_sale_number_conflict(exc):
+                    raise
+                if attempt == self._SALE_NUMBER_MAX_ATTEMPTS - 1:
+                    raise
+        raise BadRequestException(detail="No se pudo asignar un número de venta único.")
 
-        # 3. Determine atomic sale_number
-        sale_number = data.sale_number
-        if sale_number is None or sale_number <= 0:
-            sale_number = self.get_next_sale_number()
-
-        # 4. Handle cash tendered and change given (siempre calculado en backend)
-        amount_tendered, change_given = self._resolve_cash_handling(
-            data.payment_method,
-            final_collected,
-            data.amount_tendered,
-        )
-
-        sale_date = (
-            self._to_naive_local(data.sale_date)
-            if data.sale_date
-            else get_current_time()
-        )
-
-        # 5. Sincronizar nombre del canal si se especificó channel_id
-        channel = data.channel
-        if data.channel_id:
-            from app.modules.commerce.channels.models import SalesChannel
-
-            ch = self.session.get(SalesChannel, data.channel_id)
-            if ch and ch.name:
-                channel = ch.name
-
-        # 6. Atomic Database Transaction
-        sale = Sale(
-            sale_number=sale_number,
-            sheet_sale_id=data.sheet_sale_id,
-            sale_date=sale_date,
-            customer_name=data.customer_name,
-            customer_phone=data.customer_phone,
-            channel_id=data.channel_id,
-            channel=channel,
-            payment_method=data.payment_method,
-            payment_status=data.payment_status,
-            delivery_modality=data.delivery_modality,
-            delivery_address=data.delivery_address,
-            delivery_cost=data.delivery_cost,
-            delivery_cost_paid_by=data.delivery_cost_paid_by,
-            delivery_status=data.delivery_status,
-            amount_tendered=amount_tendered,
-            change_given=change_given,
-            total_collected=final_collected,
-            total_cost=round(total_cost, 2),
-            net_profit=net_profit,
-            currency=data.currency or "BOB",
-            observations=data.observations,
-        )
-        self.session.add(sale)
-        self.session.flush()  # Generate sale.id
-
-        affected_batch_ids, affected_round_ids = self._apply_prepared_items(
-            sale.id, prepared_items
-        )
-
+    def _create_once(self, data: SaleCreate) -> Sale:
         with atomic(
             self.session,
             "No se pudo registrar la venta por un conflicto de datos.",
         ):
+            # 1. Validation & Pre-computation phase
+            prepared_items, total_items_price, total_cost = self._prepare_sale_items(
+                data.items, data.allow_below_minimum
+            )
+
+            # 2. Determine final financial totals
+            final_collected = (
+                data.total_collected
+                if data.total_collected is not None
+                else round(total_items_price, 2)
+            )
+            store_delivery = (
+                data.delivery_cost if data.delivery_cost_paid_by == "STORE" else 0.0
+            )
+            net_profit = round(final_collected - total_cost - store_delivery, 2)
+
+            # 3. Atomic sale_number assignment (server-side only)
+            sale_number = self.get_next_sale_number()
+
+            # 4. Handle cash tendered and change given (siempre calculado en backend)
+            amount_tendered, change_given = self._resolve_cash_handling(
+                data.payment_method,
+                final_collected,
+                data.amount_tendered,
+            )
+
+            sale_date = (
+                self._to_naive_local(data.sale_date)
+                if data.sale_date
+                else get_current_time()
+            )
+
+            # 5. Sincronizar nombre del canal si se especificó channel_id
+            channel = data.channel
+            if data.channel_id:
+                from app.modules.commerce.channels.models import SalesChannel
+
+                ch = self.session.get(SalesChannel, data.channel_id)
+                if ch and ch.name:
+                    channel = ch.name
+
+            # 6. Persist sale, items, stock and financial rollups atomically
+            sale = Sale(
+                sale_number=sale_number,
+                sheet_sale_id=data.sheet_sale_id,
+                sale_date=sale_date,
+                customer_name=data.customer_name,
+                customer_phone=data.customer_phone,
+                channel_id=data.channel_id,
+                channel=channel,
+                payment_method=data.payment_method,
+                payment_status=data.payment_status,
+                delivery_modality=data.delivery_modality,
+                delivery_address=data.delivery_address,
+                delivery_cost=data.delivery_cost,
+                delivery_cost_paid_by=data.delivery_cost_paid_by,
+                delivery_status=data.delivery_status,
+                amount_tendered=amount_tendered,
+                change_given=change_given,
+                total_collected=final_collected,
+                total_cost=round(total_cost, 2),
+                net_profit=net_profit,
+                currency=data.currency or "BOB",
+                observations=data.observations,
+            )
+            self.session.add(sale)
+            self.session.flush()  # Generate sale.id
+
+            affected_batch_ids, affected_round_ids = self._apply_prepared_items(
+                sale.id, prepared_items
+            )
             self._sync_affected_batches_and_rounds(
                 affected_batch_ids, affected_round_ids, commit=False
             )
@@ -397,41 +410,63 @@ class SaleService:
         if not sale:
             return None
 
+        self._normalize_sale_update(data)
+        new_items_raw = data.pop("items", None)
+        allow_below_minimum = bool(data.pop("allow_below_minimum", False))
+
+        with atomic(
+            self.session,
+            "No se pudo actualizar la venta por un conflicto de datos.",
+        ):
+            affected_batch_ids, affected_round_ids = self._mutate_sale_items(
+                sale, new_items_raw, allow_below_minimum, data
+            )
+            self._resolve_sale_financials(sale, data)
+            for key, value in data.items():
+                setattr(sale, key, value)
+            self.session.add(sale)
+            self._sync_affected_batches_and_rounds(
+                affected_batch_ids, affected_round_ids, commit=False
+            )
+
+        self.session.refresh(sale)
+        return sale
+
+    def _normalize_sale_update(self, data: dict) -> None:
+        """Normaliza fecha y canal antes de persistir la actualización."""
         if "sale_date" in data:
             if data["sale_date"] is None:
                 data.pop("sale_date")
             else:
                 data["sale_date"] = self._to_naive_local(data["sale_date"])
 
-        if "channel_id" in data and data["channel_id"]:
+        if data.get("channel_id"):
             from app.modules.commerce.channels.models import SalesChannel
 
-            ch = self.session.get(SalesChannel, data["channel_id"])
-            if ch and ch.name:
-                data["channel"] = ch.name
+            channel = self.session.get(SalesChannel, data["channel_id"])
+            if channel and channel.name:
+                data["channel"] = channel.name
 
-        affected_batch_ids: set[UUID] = set()
-        affected_round_ids: set[UUID] = set()
-        status_or_method_changed = (
-            "payment_status" in data
-            and data["payment_status"] is not None
-            and data["payment_status"] != sale.payment_status
-        ) or (
-            "payment_method" in data
-            and data["payment_method"] is not None
-            and data["payment_method"] != sale.payment_method
-        )
+    @staticmethod
+    def _status_or_method_changed(sale: Sale, data: dict) -> bool:
+        for field in ("payment_status", "payment_method"):
+            value = data.get(field)
+            if value is not None and value != getattr(sale, field):
+                return True
+        return False
 
-        new_items_raw = data.pop("items", None)
-        allow_below_minimum = bool(data.pop("allow_below_minimum", False))
-
-        effective_total_collected = sale.total_collected
-        effective_total_cost = sale.total_cost
-
+    def _mutate_sale_items(
+        self,
+        sale: Sale,
+        new_items_raw: list[Any] | None,
+        allow_below_minimum: bool,
+        data: dict,
+    ) -> tuple[set[UUID], set[UUID]]:
+        """Reemplaza ítems/stock y devuelve lotes y rondas afectados."""
         if new_items_raw is not None:
             parsed_items = [
-                it if isinstance(it, SaleItemCreate) else SaleItemCreate(**it)
-                for it in new_items_raw
+                item if isinstance(item, SaleItemCreate) else SaleItemCreate(**item)
+                for item in new_items_raw
             ]
             if not parsed_items:
                 raise BadRequestException(
@@ -439,84 +474,61 @@ class SaleService:
                 )
 
             existing_items = list(sale.items)
-            try:
-                old_batches, old_rounds = self._restore_items_stock(existing_items)
-                for old_item in existing_items:
-                    self.session.delete(old_item)
-                self.session.flush()
-                self.session.expire(sale, ["items"])
+            old_batch_ids, old_round_ids = self._restore_items_stock(existing_items)
+            for old_item in existing_items:
+                self.session.delete(old_item)
+            self.session.flush()
+            self.session.expire(sale, ["items"])
 
-                prepared_items, total_items_price, new_total_cost = (
-                    self._prepare_sale_items(parsed_items, allow_below_minimum)
-                )
-                new_batches, new_rounds = self._apply_prepared_items(
-                    sale.id, prepared_items
-                )
-            except Exception:
-                self.session.rollback()
-                raise
+            prepared_items, total_items_price, total_cost = self._prepare_sale_items(
+                parsed_items, allow_below_minimum
+            )
+            new_batch_ids, new_round_ids = self._apply_prepared_items(
+                sale.id, prepared_items
+            )
 
-            effective_total_collected = round(total_items_price, 2)
-            effective_total_cost = round(new_total_cost, 2)
-            data["total_collected"] = effective_total_collected
-            data["total_cost"] = effective_total_cost
-            affected_batch_ids = old_batches | new_batches
-            affected_round_ids = old_rounds | new_rounds
-        elif status_or_method_changed:
+            data["total_collected"] = round(total_items_price, 2)
+            data["total_cost"] = round(total_cost, 2)
+            return old_batch_ids | new_batch_ids, old_round_ids | new_round_ids
+
+        affected_batch_ids: set[UUID] = set()
+        affected_round_ids: set[UUID] = set()
+        if self._status_or_method_changed(sale, data):
             for item in sale.items:
                 product = self.session.get(Product, item.product_id)
                 if product:
                     self._collect_batch_round_ids(
                         product, affected_batch_ids, affected_round_ids
                     )
+        return affected_batch_ids, affected_round_ids
 
-        # Recalcular efectivo/vuelto autoritativamente según el total real de la venta
-        effective_method = data.get("payment_method", sale.payment_method)
+    def _resolve_sale_financials(self, sale: Sale, data: dict) -> None:
+        """Recalcula efectivo, vuelto y utilidad neta de forma autoritativa."""
+        total_collected = data.get("total_collected", sale.total_collected)
+        total_cost = data.get("total_cost", sale.total_cost)
+
+        payment_method = data.get("payment_method", sale.payment_method)
         if "amount_tendered" in data:
             incoming_tendered = data["amount_tendered"]
-        elif effective_method == "CASH":
+        elif payment_method == "CASH":
             incoming_tendered = sale.amount_tendered
         else:
             incoming_tendered = None
 
-        tendered, change = self._resolve_cash_handling(
-            effective_method,
-            effective_total_collected,
-            incoming_tendered,
+        amount_tendered, change_given = self._resolve_cash_handling(
+            payment_method, total_collected, incoming_tendered
         )
-        data["amount_tendered"] = tendered
-        data["change_given"] = change
+        data["amount_tendered"] = amount_tendered
+        data["change_given"] = change_given
 
-        # Recalcular ganancia neta según total, costo y flete
-        effective_delivery_cost = (
+        delivery_cost = (
             data["delivery_cost"]
             if "delivery_cost" in data and data["delivery_cost"] is not None
             else sale.delivery_cost
         )
-        effective_paid_by = data.get(
-            "delivery_cost_paid_by", sale.delivery_cost_paid_by
-        )
-        store_delivery = (
-            effective_delivery_cost if effective_paid_by == "STORE" else 0.0
-        )
-        data["net_profit"] = round(
-            effective_total_collected - effective_total_cost - store_delivery, 2
-        )
-
-        for key, value in data.items():
-            setattr(sale, key, value)
-
-        self.session.add(sale)
-        with atomic(
-            self.session,
-            "No se pudo actualizar la venta por un conflicto de datos.",
-        ):
-            self._sync_affected_batches_and_rounds(
-                affected_batch_ids, affected_round_ids, commit=False
-            )
-
-        self.session.refresh(sale)
-        return sale
+        paid_by = data.get("delivery_cost_paid_by", sale.delivery_cost_paid_by)
+        store_delivery = delivery_cost if paid_by == "STORE" else 0.0
+        data["net_profit"] = round(total_collected - total_cost - store_delivery, 2)
 
     def delete(self, id: UUID) -> bool:
         sale = self.repository.get_by_id_for_update(id)

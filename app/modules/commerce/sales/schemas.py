@@ -95,7 +95,6 @@ class SaleBase(BaseModel):
 class SaleCreate(BaseModel):
     model_config = ConfigDict(use_enum_values=True)
 
-    sale_number: int | None = None
     sheet_sale_id: int | None = None
     sale_date: datetime | None = None
     customer_name: str = "Cliente Casual"

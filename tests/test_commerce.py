@@ -25,7 +25,12 @@ from app.modules.commerce.products.models import Product
 from app.modules.commerce.products.service import ProductService
 from app.modules.commerce.rounds.models import InvestmentRound
 from app.modules.commerce.rounds.service import InvestmentRoundService
-from app.modules.commerce.sales.schemas import SaleCreate, SaleItemCreate
+from app.modules.commerce.sales.models import Sale
+from app.modules.commerce.sales.schemas import (
+    SaleCreate,
+    SaleItemCreate,
+    SaleUpdate,
+)
 from app.modules.commerce.sales.service import SaleService
 from app.modules.commerce.storage_locations.models import StorageLocation
 from app.modules.commerce.storage_locations.service import StorageLocationService
@@ -5618,3 +5623,159 @@ def test_product_master_update_rolls_back_when_link_creation_fails(
     reloaded = ProductMasterService(session).get_by_id(master.id)
     assert reloaded is not None
     assert reloaded.name == "Ficha Original"
+
+
+def _make_sellable_product(session: Session, *, item_number: int) -> Product:
+    master = ProductMasterService(session).create(
+        ProductMaster(
+            item_number=item_number,
+            name=f"Producto P0 {item_number}",
+            official_price=120.0,
+            minimum_price=50.0,
+            published_price=120.0,
+        )
+    )
+    return ProductService(session).create(
+        Product(
+            master_product_id=master.id,
+            cost_price=40.0,
+            initial_quantity=3,
+        )
+    )
+
+
+def test_sale_number_is_always_server_assigned(session: Session):
+    product = _make_sellable_product(session, item_number=9001)
+    service = SaleService(session)
+
+    data = SaleCreate.model_validate(
+        {
+            "customer_name": "Cliente Manipulador",
+            "sale_number": 999_999,
+            "items": [
+                {
+                    "product_id": str(product.id),
+                    "quantity": 1,
+                    "unit_price": 100.0,
+                }
+            ],
+        }
+    )
+
+    assert not hasattr(data, "sale_number")
+
+    sale = service.create(data)
+
+    assert sale.sale_number == 1
+    assert sale.sale_number != 999_999
+
+
+def test_create_retries_on_sale_number_collision(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+):
+    product = _make_sellable_product(session, item_number=9002)
+    service = SaleService(session)
+
+    session.add(Sale(sale_number=7, customer_name="Venta Existente"))
+    session.commit()
+
+    numbers = iter([7, 8])
+    monkeypatch.setattr(service, "get_next_sale_number", lambda: next(numbers))
+
+    sale = service.create(
+        SaleCreate(
+            customer_name="Cliente Reintento",
+            items=[
+                SaleItemCreate(
+                    product_id=product.id,
+                    quantity=1,
+                    unit_price=100.0,
+                )
+            ],
+        )
+    )
+
+    assert sale.sale_number == 8
+
+
+def test_create_rolls_back_on_late_failure(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+):
+    product = _make_sellable_product(session, item_number=9003)
+    service = SaleService(session)
+
+    def _fail_sync(*args, **kwargs):
+        raise RuntimeError("fallo tardío simulado")
+
+    monkeypatch.setattr(service, "_sync_affected_batches_and_rounds", _fail_sync)
+
+    with pytest.raises(RuntimeError):
+        service.create(
+            SaleCreate(
+                customer_name="Cliente Rollback",
+                items=[
+                    SaleItemCreate(
+                        product_id=product.id,
+                        quantity=2,
+                        unit_price=100.0,
+                    )
+                ],
+            )
+        )
+
+    session.expire_all()
+    reloaded = session.get(Product, product.id)
+    assert reloaded is not None
+    assert reloaded.sold_quantity == 0
+    assert reloaded.available_quantity == 3
+    assert session.exec(select(Sale)).first() is None
+
+
+def test_update_rolls_back_items_and_stock_on_late_failure(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+):
+    product = _make_sellable_product(session, item_number=9004)
+    service = SaleService(session)
+
+    sale = service.create(
+        SaleCreate(
+            customer_name="Cliente Update",
+            items=[
+                SaleItemCreate(
+                    product_id=product.id,
+                    quantity=1,
+                    unit_price=100.0,
+                )
+            ],
+        )
+    )
+    original_item_ids = {item.id for item in sale.items}
+
+    def _fail_sync(*args, **kwargs):
+        raise RuntimeError("fallo tardío simulado")
+
+    monkeypatch.setattr(service, "_sync_affected_batches_and_rounds", _fail_sync)
+
+    with pytest.raises(RuntimeError):
+        service.update(
+            sale.id,
+            SaleUpdate(
+                items=[
+                    SaleItemCreate(
+                        product_id=product.id,
+                        quantity=2,
+                        unit_price=100.0,
+                    )
+                ]
+            ).model_dump(exclude_unset=True),
+        )
+
+    session.expire_all()
+    reloaded_sale = session.get(Sale, sale.id)
+    reloaded_product = session.get(Product, product.id)
+    assert reloaded_sale is not None
+    assert reloaded_product is not None
+    assert reloaded_product.sold_quantity == 1
+    assert reloaded_product.available_quantity == 2
+    assert {item.id for item in reloaded_sale.items} == original_item_ids
+    assert reloaded_sale.total_collected == 100.0
