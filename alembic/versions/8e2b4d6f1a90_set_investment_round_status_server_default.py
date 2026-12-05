@@ -1,0 +1,43 @@
+"""set investment round status server default to ACTIVE
+
+Revision ID: 8e2b4d6f1a90
+Revises: 4c8a1d92e7f3
+Create Date: 2026-12-04 21:46:00.000000
+
+"""
+
+from collections.abc import Sequence
+
+import sqlalchemy as sa
+
+from alembic import op
+
+# revision identifiers, used by Alembic.
+revision: str = "8e2b4d6f1a90"
+down_revision: str | Sequence[str] | None = "4c8a1d92e7f3"
+branch_labels: str | Sequence[str] | None = None
+depends_on: str | Sequence[str] | None = None
+
+
+def upgrade() -> None:
+    """Align the DB server default with the canonical uppercase status."""
+    op.alter_column(
+        "commerce_investment_round",
+        "status",
+        existing_type=sa.String(length=50),
+        existing_nullable=False,
+        existing_server_default="active",
+        server_default="ACTIVE",
+    )
+
+
+def downgrade() -> None:
+    """Restore the legacy lowercase server default."""
+    op.alter_column(
+        "commerce_investment_round",
+        "status",
+        existing_type=sa.String(length=50),
+        existing_nullable=False,
+        existing_server_default="ACTIVE",
+        server_default="active",
+    )

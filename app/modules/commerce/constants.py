@@ -51,6 +51,16 @@ class SaleDeliveryStatus(str, Enum):
     PENDING = "PENDING"
 
 
+class RoundFinancialStatus(str, Enum):
+    """Estados financieros canónicos de una ronda de inversión."""
+
+    ACTIVE = "ACTIVE"
+    IN_RECOVERY = "IN_RECOVERY"
+    NEAR_BREAKEVEN = "NEAR_BREAKEVEN"
+    RECOVERED = "RECOVERED"
+    LIQUIDATED = "LIQUIDATED"
+
+
 class StorageLocationType(str, Enum):
     BASKET = "BASKET"
     SHELF = "SHELF"

@@ -27,7 +27,7 @@ erDiagram
         date disbursement_date
         float capital_invested
         varchar currency "BOB"
-        varchar status "active (runtime: ACTIVE|IN_RECOVERY|NEAR_BREAKEVEN|RECOVERED|LIQUIDATED)"
+        varchar status "ACTIVE (runtime: ACTIVE|IN_RECOVERY|NEAR_BREAKEVEN|RECOVERED|LIQUIDATED)"
     }
 
     COMMERCE_BATCH {
@@ -180,7 +180,7 @@ Representa las inyecciones de capital financiero para la adquisición de lotes d
 | `disbursement_date` | `DATE` | Sí | `NULL` | — | Fecha en que se liberaron los fondos de inversión. |
 | `capital_invested` | `DOUBLE PRECISION`| No | `0.0` | — | Monto total desembolsado en la moneda designada. |
 | `currency` | `VARCHAR(3)` | No | `'BOB'` | — | Código ISO 4217 de la moneda (`BOB`, `USD`). |
-| `status` | `VARCHAR(50)` | No | `'active'`| — | Estado de la ronda. Default del modelo: `active`. En runtime `InvestmentRoundService.recalculate_round` lo normaliza a `ACTIVE`, `IN_RECOVERY`, `NEAR_BREAKEVEN`, `RECOVERED` o `LIQUIDATED` según ventas y stock. |
+| `status` | `VARCHAR(50)` | No | `'ACTIVE'`| — | Estado de la ronda. Default del modelo: `ACTIVE`. En runtime `InvestmentRoundService.recalculate_round` lo normaliza a `ACTIVE`, `IN_RECOVERY`, `NEAR_BREAKEVEN`, `RECOVERED` o `LIQUIDATED` según ventas y stock. |
 | `observations` | `VARCHAR(1000)`| Sí | `NULL` | — | Notas adicionales o acuerdos de reparto de utilidades. |
 
 ---

@@ -6,6 +6,7 @@ from sqlmodel import Session, col, func, select
 from app.core.exceptions import BadRequestException
 from app.core.filters import BaseFilterParams
 from app.core.transactions import atomic
+from app.modules.commerce.constants import RoundFinancialStatus
 from app.modules.commerce.rounds.models import InvestmentRound
 from app.modules.commerce.rounds.repository import InvestmentRoundRepository
 
@@ -169,22 +170,22 @@ class InvestmentRoundService:
         # 3. Determinar status financiero
         if total_invested == 0:
             if total_available_qty == 0 and total_sellable_qty > 0:
-                round_obj.status = "LIQUIDATED"
+                round_obj.status = RoundFinancialStatus.LIQUIDATED.value
             elif capital_recovered > 0:
-                round_obj.status = "RECOVERED"
+                round_obj.status = RoundFinancialStatus.RECOVERED.value
             else:
-                round_obj.status = "ACTIVE"
+                round_obj.status = RoundFinancialStatus.ACTIVE.value
         elif capital_recovered >= total_invested:
             if total_available_qty == 0 and total_sellable_qty > 0:
-                round_obj.status = "LIQUIDATED"
+                round_obj.status = RoundFinancialStatus.LIQUIDATED.value
             else:
-                round_obj.status = "RECOVERED"
+                round_obj.status = RoundFinancialStatus.RECOVERED.value
         elif capital_recovered >= (0.8 * total_invested):
-            round_obj.status = "NEAR_BREAKEVEN"
+            round_obj.status = RoundFinancialStatus.NEAR_BREAKEVEN.value
         elif capital_recovered > 0:
-            round_obj.status = "IN_RECOVERY"
+            round_obj.status = RoundFinancialStatus.IN_RECOVERY.value
         else:
-            round_obj.status = "ACTIVE"
+            round_obj.status = RoundFinancialStatus.ACTIVE.value
 
         self.session.add(round_obj)
         if commit:

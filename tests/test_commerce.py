@@ -2283,7 +2283,7 @@ def test_investment_round_autogenerate_code_and_field_protection(
         json={
             "name": "Ronda Nombre Actualizado",
             "capital_invested": 99999.0,  # Intento de vulnerar capital
-            "status": "closed",  # Intento de alterar estado financiero
+            "status": "LIQUIDATED",  # Intento de alterar estado (válido, pero protegido)
             "observations": "Acuerdo entre socios",
         },
     )
@@ -2293,7 +2293,15 @@ def test_investment_round_autogenerate_code_and_field_protection(
     assert updated_data["observations"] == "Acuerdo entre socios"
     # El backend debe haber preservado la verdad matemática de los lotes:
     assert updated_data["capital_invested"] == 1000.0
-    assert updated_data["status"] != "closed"
+    assert updated_data["status"] != "LIQUIDATED"
+
+    # 4. Un status fuera del enum financiero es rechazado por validación (422)
+    res_invalid = client.put(
+        f"/api/commerce/rounds/{ronda_id}",
+        headers=superuser_token_headers,
+        json={"status": "closed"},
+    )
+    assert res_invalid.status_code == 422
 
 
 def test_batch_integrity_and_financial_status_flow(

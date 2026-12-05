@@ -1,7 +1,7 @@
 from datetime import date
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from app.core.filters import (
     BaseFilterParams,
@@ -11,6 +11,7 @@ from app.core.filters import (
     OptFloat,
     OptStr,
 )
+from app.modules.commerce.constants import RoundFinancialStatus
 
 
 class InvestmentRoundFilterParams(BaseFilterParams):
@@ -34,21 +35,25 @@ class InvestmentRoundBase(BaseModel):
     disbursement_date: date | None = None
     capital_invested: float = 0.0
     currency: str = "BOB"
-    status: str = "ACTIVE"
+    status: str = RoundFinancialStatus.ACTIVE.value
     observations: str | None = None
 
 
 class InvestmentRoundCreate(InvestmentRoundBase):
-    pass
+    model_config = ConfigDict(use_enum_values=True, validate_default=True)
+
+    status: RoundFinancialStatus = RoundFinancialStatus.ACTIVE
 
 
 class InvestmentRoundUpdate(BaseModel):
+    model_config = ConfigDict(use_enum_values=True)
+
     code: str | None = None
     name: str | None = None
     disbursement_date: date | None = None
     capital_invested: float | None = None
     currency: str | None = None
-    status: str | None = None
+    status: RoundFinancialStatus | None = None
     observations: str | None = None
 
 

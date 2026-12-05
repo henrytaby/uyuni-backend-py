@@ -5,6 +5,7 @@ from sqlmodel import Field, Relationship
 
 from app.models.base_model import BaseModel
 from app.models.mixins import AuditMixin
+from app.modules.commerce.constants import RoundFinancialStatus
 
 if TYPE_CHECKING:
     from app.modules.commerce.batches.models import Batch
@@ -28,9 +29,10 @@ class InvestmentRound(BaseModel, AuditMixin, table=True):
         default="BOB", max_length=3, description="Código ISO 4217 (BOB, USD, etc.)"
     )
     status: str = Field(
-        default="active",
+        default=RoundFinancialStatus.ACTIVE.value,
+        sa_column_kwargs={"server_default": RoundFinancialStatus.ACTIVE.value},
         max_length=50,
-        description="active, break_even_reached, liquidated",
+        description="ACTIVE, IN_RECOVERY, NEAR_BREAKEVEN, RECOVERED, LIQUIDATED",
     )
     observations: str | None = Field(default=None, max_length=1000)
 

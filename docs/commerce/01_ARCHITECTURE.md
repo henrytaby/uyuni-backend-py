@@ -223,7 +223,7 @@ El backend soporta tres modalidades de costeo canónicas, configurables en
   avanza su estado hacia el Punto de Equilibrio:
   `ACTIVE` → `IN_RECOVERY` (recuperado > 0) → `NEAR_BREAKEVEN` (≥ 80 %) → `RECOVERED` (≥ 100 %)
   → `LIQUIDATED` (capital recuperado y sin stock disponible).
-  > El valor por defecto del modelo es `active`; el servicio `InvestmentRoundService.recalculate_round`
+  > El valor por defecto del modelo es `ACTIVE`; el servicio `InvestmentRoundService.recalculate_round`
   > normaliza el estado a mayúsculas según las ventas y el stock reales.
 
 - **Estados financieros del lote (`Batch.financial_status`):** `EN_RECUPERACION`, `CASI_TABLAS`
