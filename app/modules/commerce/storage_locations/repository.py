@@ -6,7 +6,7 @@ from app.modules.commerce.storage_locations.models import StorageLocation
 
 
 class StorageLocationRepository(BaseRepository[StorageLocation]):
-    searchable_fields = ["code", "name", "label", "description"]
+    searchable_fields = ["code", "name", "description"]
     filter_fields = {
         "is_active": FilterOp.EQ,
     }

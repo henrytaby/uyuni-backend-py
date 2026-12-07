@@ -25,12 +25,6 @@ class StorageLocation(BaseModel, AuditMixin, table=True):
         index=True,
         description="Nombre corto (Taller & Auto, Estante A, Vitrina Principal, etc.)",
     )
-    label: str = Field(
-        max_length=200,
-        description=(
-            "Etiqueta para Selectbox (Canasta 1 - Taller & Auto, Estante A, etc.)"
-        ),
-    )
     description: str | None = Field(
         default=None,
         max_length=1000,

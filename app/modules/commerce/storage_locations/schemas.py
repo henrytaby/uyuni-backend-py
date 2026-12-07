@@ -25,7 +25,6 @@ class StorageLocationListQuery(ListQueryMixin, StorageLocationFilterParams):
 class StorageLocationBase(BaseModel):
     code: str
     name: str
-    label: str
     description: str | None = None
     is_active: bool = True
 
@@ -37,7 +36,6 @@ class StorageLocationCreate(StorageLocationBase):
 class StorageLocationUpdate(BaseModel):
     code: str | None = None
     name: str | None = None
-    label: str | None = None
     description: str | None = None
     is_active: bool | None = None
 

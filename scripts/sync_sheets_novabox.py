@@ -411,7 +411,6 @@ def run_migration(cache_dir: str, db_url: str, dry_run: bool = False) -> None:
                 location = StorageLocation(
                     code=code,
                     name=name,
-                    label=label,
                     description=desc,
                     is_active=True,
                 )
@@ -421,7 +420,6 @@ def run_migration(cache_dir: str, db_url: str, dry_run: bool = False) -> None:
                 b_id = location.id
             else:
                 existing.name = name
-                existing.label = label
                 existing.description = desc
                 if not dry_run:
                     session.add(existing)

@@ -299,7 +299,6 @@ def test_commerce_catalog_providers(session: Session):
         StorageLocation(
             code="C1",
             name="Taller & Auto",
-            label="Canasta 1 - Taller & Auto",
             is_active=True,
         )
     )
@@ -307,7 +306,6 @@ def test_commerce_catalog_providers(session: Session):
         StorageLocation(
             code="EST-OLD",
             name="Estante Inactivo",
-            label="Estante Inactivo",
             is_active=False,
         )
     )
@@ -321,7 +319,7 @@ def test_commerce_catalog_providers(session: Session):
     locations_provider = global_registry.get_provider("commerce_storage_locations")
     location_items = locations_provider.get_items(session)
     assert len(location_items) >= 1
-    assert any("Canasta 1 - Taller & Auto" in item.label for item in location_items)
+    assert any("Taller & Auto (C1)" in item.label for item in location_items)
     assert not any("Estante Inactivo" in item.label for item in location_items)
 
     channel_service = SalesChannelService(session)
@@ -4176,7 +4174,6 @@ def test_storage_locations_crud_and_product_master_filtering(
         json={
             "code": "EST-A",
             "name": "Estante A",
-            "label": "Estante A - Herramientas",
             "description": "Pasillo principal, nivel 1",
             "is_active": True,
         },
@@ -4191,7 +4188,6 @@ def test_storage_locations_crud_and_product_master_filtering(
         json={
             "code": "C4",
             "name": "Juguetes & Niños",
-            "label": "Canasta 4 - Juguetes & Niños",
             "is_active": True,
         },
     )
@@ -5486,7 +5482,7 @@ def test_catalog_delete_blocks_when_referenced(session: Session) -> None:
         SalesChannel(code="CH-DEL", name="Canal Protegido")
     )
     location = StorageLocationService(session).create(
-        StorageLocation(code="ST-DEL", name="Ubicación Protegida", label="ST-DEL")
+        StorageLocation(code="ST-DEL", name="Ubicación Protegida")
     )
     master = ProductMasterService(session).create(
         ProductMaster(

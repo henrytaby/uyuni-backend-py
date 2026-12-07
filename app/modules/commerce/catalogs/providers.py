@@ -27,12 +27,14 @@ class CommerceCategoriesProvider(CatalogProvider):
 class CommerceStorageLocationsProvider(CatalogProvider):
     def get_items(self, session: Session, **kwargs) -> list[CatalogItemSchema]:
         query = (
-            select(StorageLocation.id, StorageLocation.label)
+            select(StorageLocation.id, StorageLocation.name, StorageLocation.code)
             .where(StorageLocation.is_active == True)  # noqa: E712
             .order_by(StorageLocation.code)
         )
         results = session.exec(query).all()
-        return [CatalogItemSchema(value=r[0], label=r[1]) for r in results]
+        return [
+            CatalogItemSchema(value=r[0], label=f"{r[1]} ({r[2]})") for r in results
+        ]
 
 
 class CommerceBatchesProvider(CatalogProvider):
