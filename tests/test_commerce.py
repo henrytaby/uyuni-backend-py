@@ -300,7 +300,6 @@ def test_commerce_catalog_providers(session: Session):
             code="C1",
             name="Taller & Auto",
             label="Canasta 1 - Taller & Auto",
-            location_type="BASKET",
             is_active=True,
         )
     )
@@ -309,7 +308,6 @@ def test_commerce_catalog_providers(session: Session):
             code="EST-OLD",
             name="Estante Inactivo",
             label="Estante Inactivo",
-            location_type="SHELF",
             is_active=False,
         )
     )
@@ -325,11 +323,6 @@ def test_commerce_catalog_providers(session: Session):
     assert len(location_items) >= 1
     assert any("Canasta 1 - Taller & Auto" in item.label for item in location_items)
     assert not any("Estante Inactivo" in item.label for item in location_items)
-
-    loc_types_provider = global_registry.get_provider("commerce_storage_location_types")
-    loc_type_items = loc_types_provider.get_items(session)
-    assert any(item.value == "SHELF" for item in loc_type_items)
-    assert any(item.value == "BASKET" for item in loc_type_items)
 
     channel_service = SalesChannelService(session)
     channel_service.create(
@@ -4184,14 +4177,12 @@ def test_storage_locations_crud_and_product_master_filtering(
             "code": "EST-A",
             "name": "Estante A",
             "label": "Estante A - Herramientas",
-            "location_type": "SHELF",
             "description": "Pasillo principal, nivel 1",
             "is_active": True,
         },
     )
     assert res_shelf.status_code == 200
     shelf = res_shelf.json()
-    assert shelf["location_type"] == "SHELF"
     assert shelf["is_active"] is True
 
     res_basket = client.post(
@@ -4201,7 +4192,6 @@ def test_storage_locations_crud_and_product_master_filtering(
             "code": "C4",
             "name": "Juguetes & Niños",
             "label": "Canasta 4 - Juguetes & Niños",
-            "location_type": "BASKET",
             "is_active": True,
         },
     )
@@ -4211,7 +4201,7 @@ def test_storage_locations_crud_and_product_master_filtering(
     # 2. Filter and count storage locations
     res_list = client.get(
         "/api/commerce/storage-locations/",
-        params={"location_type": "SHELF", "is_active": "true"},
+        params={"search": "Estante", "is_active": "true"},
         headers=superuser_token_headers,
     )
     assert res_list.status_code == 200
@@ -4219,7 +4209,7 @@ def test_storage_locations_crud_and_product_master_filtering(
 
     res_count = client.get(
         "/api/commerce/storage-locations/count",
-        params={"location_types": "SHELF,BASKET"},
+        params={"is_active": "true"},
         headers=superuser_token_headers,
     )
     assert res_count.status_code == 200
@@ -4253,11 +4243,10 @@ def test_storage_locations_crud_and_product_master_filtering(
     res_upd = client.put(
         f"/api/commerce/storage-locations/{shelf['id']}",
         headers=superuser_token_headers,
-        json={"is_active": False, "location_type": "SHOWCASE"},
+        json={"is_active": False},
     )
     assert res_upd.status_code == 200
     assert res_upd.json()["is_active"] is False
-    assert res_upd.json()["location_type"] == "SHOWCASE"
 
     # 5. Catalog bulk endpoint reflects only active storage locations
     res_bulk = client.post(
@@ -4265,7 +4254,6 @@ def test_storage_locations_crud_and_product_master_filtering(
         headers=superuser_token_headers,
         json={
             "commerce_storage_locations": {},
-            "commerce_storage_location_types": {},
         },
     )
     assert res_bulk.status_code == 200

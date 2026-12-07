@@ -11,7 +11,6 @@ from app.modules.commerce.constants import (
     SaleDeliveryStatus,
     SalePaymentMethod,
     SalePaymentStatus,
-    StorageLocationType,
 )
 from app.modules.commerce.product_masters.models import ProductMaster
 from app.modules.commerce.rounds.models import InvestmentRound
@@ -34,26 +33,6 @@ class CommerceStorageLocationsProvider(CatalogProvider):
         )
         results = session.exec(query).all()
         return [CatalogItemSchema(value=r[0], label=r[1]) for r in results]
-
-
-class CommerceStorageLocationTypesProvider(CatalogProvider):
-    def get_items(self, session: Session, **kwargs) -> list[CatalogItemSchema]:
-        return [
-            CatalogItemSchema(
-                value=StorageLocationType.BASKET.value, label="Canasta / Caja"
-            ),
-            CatalogItemSchema(value=StorageLocationType.SHELF.value, label="Estante"),
-            CatalogItemSchema(
-                value=StorageLocationType.SHOWCASE.value, label="Vitrina / Escaparate"
-            ),
-            CatalogItemSchema(
-                value=StorageLocationType.RACK.value, label="Rack / Anaquel"
-            ),
-            CatalogItemSchema(
-                value=StorageLocationType.WAREHOUSE.value, label="Depósito / Bodega"
-            ),
-            CatalogItemSchema(value=StorageLocationType.OTHER.value, label="Otro"),
-        ]
 
 
 class CommerceBatchesProvider(CatalogProvider):

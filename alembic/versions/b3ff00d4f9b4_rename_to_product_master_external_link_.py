@@ -5,48 +5,47 @@ Revises: d93fce7fce21
 Create Date: 2026-11-13 18:53:55.065160
 
 """
+
 from typing import Sequence, Union
 
-from alembic import op
 import sqlalchemy as sa
 
+from alembic import op
 
 # revision identifiers, used by Alembic.
-revision: str = 'b3ff00d4f9b4'
-down_revision: Union[str, Sequence[str], None] = 'd93fce7fce21'
+revision: str = "b3ff00d4f9b4"
+down_revision: Union[str, Sequence[str], None] = "d93fce7fce21"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
 
+def _rename_indexes(prefix_from: str, prefix_to: str) -> None:
+    """Rename the five legacy index names (PostgreSQL only)."""
+    suffixes = ("id", "product_master_id", "portal", "is_primary", "sort_order")
+    for suffix in suffixes:
+        op.execute(
+            f"ALTER INDEX IF EXISTS {prefix_from}_{suffix} "
+            f"RENAME TO {prefix_to}_{suffix}"
+        )
+
+
 def upgrade() -> None:
     """Upgrade schema."""
+    is_pg = op.get_bind().dialect.name == "postgresql"
+
     # 1. Renombrar la tabla a commerce_product_master_external_link
     op.rename_table(
         "commerce_product_external_link",
         "commerce_product_master_external_link",
     )
 
-    # 2. Renombrar los índices para mantener la nomenclatura semántica exacta
-    op.execute(
-        "ALTER INDEX IF EXISTS ix_commerce_product_external_link_id "
-        "RENAME TO ix_commerce_product_master_external_link_id"
-    )
-    op.execute(
-        "ALTER INDEX IF EXISTS ix_commerce_product_external_link_product_master_id "
-        "RENAME TO ix_commerce_product_master_external_link_product_master_id"
-    )
-    op.execute(
-        "ALTER INDEX IF EXISTS ix_commerce_product_external_link_portal "
-        "RENAME TO ix_commerce_product_master_external_link_portal"
-    )
-    op.execute(
-        "ALTER INDEX IF EXISTS ix_commerce_product_external_link_is_primary "
-        "RENAME TO ix_commerce_product_master_external_link_is_primary"
-    )
-    op.execute(
-        "ALTER INDEX IF EXISTS ix_commerce_product_external_link_sort_order "
-        "RENAME TO ix_commerce_product_master_external_link_sort_order"
-    )
+    # 2. Renombrar los índices para mantener la nomenclatura semántica exacta.
+    # SQLite no permite renombrar índices; conserva los nombres originales.
+    if is_pg:
+        _rename_indexes(
+            "ix_commerce_product_external_link",
+            "ix_commerce_product_master_external_link",
+        )
 
     # 3. Agregar la columna is_public (default true) e indexarla
     op.add_column(
@@ -71,6 +70,8 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     """Downgrade schema."""
+    is_pg = op.get_bind().dialect.name == "postgresql"
+
     # 1. Recrear el campo external_info_url en commerce_product_master
     op.add_column(
         "commerce_product_master",
@@ -84,27 +85,12 @@ def downgrade() -> None:
     )
     op.drop_column("commerce_product_master_external_link", "is_public")
 
-    # 3. Revertir nombres de índices
-    op.execute(
-        "ALTER INDEX IF EXISTS ix_commerce_product_master_external_link_id "
-        "RENAME TO ix_commerce_product_external_link_id"
-    )
-    op.execute(
-        "ALTER INDEX IF EXISTS ix_commerce_product_master_external_link_product_master_id "
-        "RENAME TO ix_commerce_product_external_link_product_master_id"
-    )
-    op.execute(
-        "ALTER INDEX IF EXISTS ix_commerce_product_master_external_link_portal "
-        "RENAME TO ix_commerce_product_external_link_portal"
-    )
-    op.execute(
-        "ALTER INDEX IF EXISTS ix_commerce_product_master_external_link_is_primary "
-        "RENAME TO ix_commerce_product_external_link_is_primary"
-    )
-    op.execute(
-        "ALTER INDEX IF EXISTS ix_commerce_product_master_external_link_sort_order "
-        "RENAME TO ix_commerce_product_external_link_sort_order"
-    )
+    # 3. Revertir nombres de índices (PostgreSQL only)
+    if is_pg:
+        _rename_indexes(
+            "ix_commerce_product_master_external_link",
+            "ix_commerce_product_external_link",
+        )
 
     # 4. Renombrar la tabla de vuelta
     op.rename_table(

@@ -31,14 +31,6 @@ class StorageLocation(BaseModel, AuditMixin, table=True):
             "Etiqueta para Selectbox (Canasta 1 - Taller & Auto, Estante A, etc.)"
         ),
     )
-    location_type: str = Field(
-        default="OTHER",
-        max_length=30,
-        index=True,
-        description=(
-            "Tipo de ubicación: BASKET, SHELF, SHOWCASE, RACK, WAREHOUSE, OTHER"
-        ),
-    )
     description: str | None = Field(
         default=None,
         max_length=1000,

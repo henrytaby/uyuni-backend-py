@@ -12,16 +12,12 @@ from app.modules.commerce.catalogs.providers import (
     CommerceProductStatusesProvider,
     CommerceSalesChannelsProvider,
     CommerceStorageLocationsProvider,
-    CommerceStorageLocationTypesProvider,
 )
 
 # Auto-registro de proveedores del dominio Commerce en el Registry global
 global_registry.register("commerce_categories", CommerceCategoriesProvider())
 global_registry.register(
     "commerce_storage_locations", CommerceStorageLocationsProvider()
-)
-global_registry.register(
-    "commerce_storage_location_types", CommerceStorageLocationTypesProvider()
 )
 global_registry.register("commerce_batches", CommerceBatchesProvider())
 global_registry.register("commerce_product_statuses", CommerceProductStatusesProvider())

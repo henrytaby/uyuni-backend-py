@@ -21,13 +21,24 @@ depends_on: str | Sequence[str] | None = None
 
 def upgrade() -> None:
     """Make code nullable, drop unique constraint, and add atomic sequence."""
+    bind = op.get_bind()
+    is_sqlite = bind.dialect.name == "sqlite"
+
     # 1. Hacer 'code' nullable
-    op.alter_column(
-        "commerce_product_master",
-        "code",
-        existing_type=sa.String(length=50),
-        nullable=True,
-    )
+    if is_sqlite:
+        with op.batch_alter_table("commerce_product_master") as batch_op:
+            batch_op.alter_column(
+                "code",
+                existing_type=sa.String(length=50),
+                nullable=True,
+            )
+    else:
+        op.alter_column(
+            "commerce_product_master",
+            "code",
+            existing_type=sa.String(length=50),
+            nullable=True,
+        )
 
     # 2. Reemplazar índice UNIQUE por índice normal (preparando multi-tenancy)
     op.drop_index(
@@ -44,13 +55,17 @@ def upgrade() -> None:
     op.execute("UPDATE commerce_product_master SET code = NULL;")
 
     # 4. Crear y asociar la secuencia atómica para item_number (PostgreSQL)
-    bind = op.get_bind()
     if bind.dialect.name == "postgresql":
         op.execute("""
             CREATE SEQUENCE IF NOT EXISTS commerce_product_master_item_number_seq;
             SELECT setval(
                 'commerce_product_master_item_number_seq',
-                GREATEST(COALESCE((SELECT MAX(item_number) FROM commerce_product_master), 1), 1),
+                GREATEST(
+                    COALESCE(
+                        (SELECT MAX(item_number) FROM commerce_product_master), 1
+                    ),
+                    1
+                ),
                 (SELECT MAX(item_number) FROM commerce_product_master) IS NOT NULL
             );
             ALTER TABLE commerce_product_master
@@ -62,6 +77,7 @@ def upgrade() -> None:
 def downgrade() -> None:
     """Downgrade schema."""
     bind = op.get_bind()
+    is_sqlite = bind.dialect.name == "sqlite"
     if bind.dialect.name == "postgresql":
         op.execute("""
             ALTER TABLE commerce_product_master ALTER COLUMN item_number DROP DEFAULT;
@@ -79,14 +95,28 @@ def downgrade() -> None:
     )
 
     # Restaurar código si es necesario
-    op.execute(
-        "UPDATE commerce_product_master "
-        "SET code = item_number::text WHERE code IS NULL;"
-    )
+    if is_sqlite:
+        op.execute(
+            "UPDATE commerce_product_master "
+            "SET code = CAST(item_number AS TEXT) WHERE code IS NULL;"
+        )
+    else:
+        op.execute(
+            "UPDATE commerce_product_master "
+            "SET code = item_number::text WHERE code IS NULL;"
+        )
 
-    op.alter_column(
-        "commerce_product_master",
-        "code",
-        existing_type=sa.String(length=50),
-        nullable=False,
-    )
+    if is_sqlite:
+        with op.batch_alter_table("commerce_product_master") as batch_op:
+            batch_op.alter_column(
+                "code",
+                existing_type=sa.String(length=50),
+                nullable=False,
+            )
+    else:
+        op.alter_column(
+            "commerce_product_master",
+            "code",
+            existing_type=sa.String(length=50),
+            nullable=False,
+        )

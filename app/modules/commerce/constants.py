@@ -61,15 +61,6 @@ class RoundFinancialStatus(str, Enum):
     LIQUIDATED = "LIQUIDATED"
 
 
-class StorageLocationType(str, Enum):
-    BASKET = "BASKET"
-    SHELF = "SHELF"
-    SHOWCASE = "SHOWCASE"
-    RACK = "RACK"
-    WAREHOUSE = "WAREHOUSE"
-    OTHER = "OTHER"
-
-
 class ExternalLinkType(str, Enum):
     REFERENCE = "REFERENCE"
     MARKETPLACE = "MARKETPLACE"

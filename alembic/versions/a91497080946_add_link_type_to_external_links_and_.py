@@ -149,16 +149,38 @@ def downgrade() -> None:
 
     # 2. Respaldar URL primaria de MARKETPLACE de vuelta a commerce_product_master
     conn = op.get_bind()
-    conn.execute(
-        sa.text("""
-            UPDATE commerce_product_master m
-            SET marketplace_url = l.url
-            FROM commerce_product_master_external_link l
-            WHERE l.product_master_id = m.id
-              AND l.link_type = 'MARKETPLACE'
-              AND l.is_primary = true
-        """)
-    )
+    if conn.dialect.name == "sqlite":
+        conn.execute(
+            sa.text("""
+                UPDATE commerce_product_master
+                SET marketplace_url = (
+                    SELECT l.url
+                    FROM commerce_product_master_external_link l
+                    WHERE l.product_master_id = commerce_product_master.id
+                      AND l.link_type = 'MARKETPLACE'
+                      AND l.is_primary = 1
+                    LIMIT 1
+                )
+                WHERE EXISTS (
+                    SELECT 1
+                    FROM commerce_product_master_external_link l
+                    WHERE l.product_master_id = commerce_product_master.id
+                      AND l.link_type = 'MARKETPLACE'
+                      AND l.is_primary = 1
+                )
+            """)
+        )
+    else:
+        conn.execute(
+            sa.text("""
+                UPDATE commerce_product_master m
+                SET marketplace_url = l.url
+                FROM commerce_product_master_external_link l
+                WHERE l.product_master_id = m.id
+                  AND l.link_type = 'MARKETPLACE'
+                  AND l.is_primary = true
+            """)
+        )
 
     # 3. Eliminar enlaces de MARKETPLACE
     conn.execute(

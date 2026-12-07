@@ -19,25 +19,33 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 
-def upgrade() -> None:
-    """Align the DB server default with the canonical uppercase status."""
+def _alter_status_default(existing_default: str, new_default: str) -> None:
+    if op.get_bind().dialect.name == "sqlite":
+        with op.batch_alter_table("commerce_investment_round") as batch_op:
+            batch_op.alter_column(
+                "status",
+                existing_type=sa.String(length=50),
+                existing_nullable=False,
+                existing_server_default=existing_default,
+                server_default=new_default,
+            )
+        return
+
     op.alter_column(
         "commerce_investment_round",
         "status",
         existing_type=sa.String(length=50),
         existing_nullable=False,
-        existing_server_default="active",
-        server_default="ACTIVE",
+        existing_server_default=existing_default,
+        server_default=new_default,
     )
+
+
+def upgrade() -> None:
+    """Align the DB server default with the canonical uppercase status."""
+    _alter_status_default("active", "ACTIVE")
 
 
 def downgrade() -> None:
     """Restore the legacy lowercase server default."""
-    op.alter_column(
-        "commerce_investment_round",
-        "status",
-        existing_type=sa.String(length=50),
-        existing_nullable=False,
-        existing_server_default="ACTIVE",
-        server_default="active",
-    )
+    _alter_status_default("ACTIVE", "active")

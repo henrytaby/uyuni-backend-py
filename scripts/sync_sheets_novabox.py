@@ -403,11 +403,6 @@ def run_migration(cache_dir: str, db_url: str, dry_run: bool = False) -> None:
             name = clean_str(row[1])  # Taller & Auto
             label = clean_str(row[2])  # Canasta 1 - Taller & Auto
             desc = clean_str(row[3]) if len(row) > 3 else None
-            loc_type = (
-                "WAREHOUSE"
-                if code.upper() == "FONDO"
-                else ("BASKET" if code.upper().startswith("C") else "OTHER")
-            )
 
             existing = session.exec(
                 select(StorageLocation).where(StorageLocation.code == code)
@@ -417,7 +412,6 @@ def run_migration(cache_dir: str, db_url: str, dry_run: bool = False) -> None:
                     code=code,
                     name=name,
                     label=label,
-                    location_type=loc_type,
                     description=desc,
                     is_active=True,
                 )
@@ -428,7 +422,6 @@ def run_migration(cache_dir: str, db_url: str, dry_run: bool = False) -> None:
             else:
                 existing.name = name
                 existing.label = label
-                existing.location_type = loc_type
                 existing.description = desc
                 if not dry_run:
                     session.add(existing)
