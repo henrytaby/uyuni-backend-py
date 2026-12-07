@@ -134,3 +134,12 @@ class PermissionChecker:
             )
 
         return user_permissions
+
+
+def require_superuser(user: User = Depends(get_current_user)) -> User:
+    """Exige privilegios de superusuario para operaciones administrativas globales."""
+    if not user.is_superuser:
+        raise ForbiddenException(
+            detail="Se requieren privilegios de administrador para esta operación."
+        )
+    return user

@@ -1,13 +1,17 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Query, UploadFile
 from sqlmodel import col, func, or_, select
 
 from app.auth.permissions import PermissionAction, PermissionChecker
 from app.auth.schemas import UserModulePermission
 from app.core.db import SessionDep
 from app.core.exceptions import NotFoundException
+from app.core.storage.asset_deletion import (
+    AssetDeletionService,
+    schedule_enqueued_asset_deletions,
+)
 from app.modules.commerce.constants import CommerceModuleSlug
 from app.modules.commerce.product_masters.models import (
     ProductImage,
@@ -336,6 +340,7 @@ def update_product_master(
 def delete_product_master(
     session: SessionDep,
     id: UUID,
+    background_tasks: BackgroundTasks,
     _: UserModulePermission = Depends(
         PermissionChecker(
             module_slug=CommerceModuleSlug.GENERAL,
@@ -343,10 +348,12 @@ def delete_product_master(
         )
     ),
 ):
+    AssetDeletionService.reset_enqueued_tracking(session)
     service = ProductMasterService(session)
     success = service.delete(id)
     if not success:
         raise NotFoundException("Ficha maestra no encontrada")
+    schedule_enqueued_asset_deletions(background_tasks, session)
     return {"message": "Ficha maestra eliminada exitosamente"}
 
 
@@ -577,15 +584,15 @@ def update_product_image(
     "/{id}/images/{image_id}",
     summary="Eliminar fotografía de Cloudinary y de la base de datos",
     description=(
-        "Destruye el asset en Cloudinary mediante su public_id y remueve el "
-        "registro en la BD. Si la imagen era la portada oficial, reasigna "
-        "automáticamente la siguiente foto disponible."
+        "Remueve el registro en la BD, reasigna la portada si corresponde, "
+        "encola el asset y ejecuta la eliminación en Cloudinary en segundo plano."
     ),
 )
 def delete_product_image(
     session: SessionDep,
     id: UUID,
     image_id: UUID,
+    background_tasks: BackgroundTasks,
     _: UserModulePermission = Depends(
         PermissionChecker(
             module_slug=CommerceModuleSlug.GENERAL,
@@ -593,20 +600,26 @@ def delete_product_image(
         )
     ),
 ):
+    AssetDeletionService.reset_enqueued_tracking(session)
     service = ProductMasterService(session)
     service.delete_image(id, image_id)
+    schedule_enqueued_asset_deletions(background_tasks, session)
     return {"message": "Fotografía eliminada exitosamente"}
 
 
 @router.post(
     "/{id}/images/bulk-delete",
     summary="Eliminar lote de fotografías de forma atómica",
-    description="Elimina múltiples imágenes en una sola transacción.",
+    description=(
+        "Elimina múltiples imágenes en una sola transacción y procesa Cloudinary "
+        "en segundo plano."
+    ),
 )
 def bulk_delete_product_images(
     session: SessionDep,
     id: UUID,
     data: ProductImageBulkDelete,
+    background_tasks: BackgroundTasks,
     _: UserModulePermission = Depends(
         PermissionChecker(
             module_slug=CommerceModuleSlug.GENERAL,
@@ -614,8 +627,11 @@ def bulk_delete_product_images(
         )
     ),
 ):
+    AssetDeletionService.reset_enqueued_tracking(session)
     service = ProductMasterService(session)
     count = service.delete_images_bulk(id, data.image_ids)
+    if count > 0:
+        schedule_enqueued_asset_deletions(background_tasks, session)
     return {
         "message": f"{count} fotografías eliminadas exitosamente",
         "deleted_count": count,

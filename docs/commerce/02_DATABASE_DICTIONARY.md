@@ -377,7 +377,7 @@ Almacena las referencias, metadatos y enlaces de Cloudinary para la galería de 
 | `is_public` | `BOOLEAN` | No | `false` | Index | ¿Visible en el catálogo público de clientes? Default de columna: `false`. La subida de galería de la ficha maestra fuerza `true` para `CATALOG` y `false` para `REAL`/`MARKETING`/`BANNER`; las fotos de almacén pueden publicarse luego con `PATCH`. |
 | `sort_order` | `INTEGER` | No | `0` | Index | Posición de secuencia para galerías y carruseles (1, 2, 3...). |
 
-> **Borrado físico en Cloudinary:** al eliminar una imagen, el `public_id` se encola en la tabla core `pending_asset_deletion` dentro de la misma transacción. El asset se borra de Cloudinary de forma inmediata best-effort y se reintenta con `scripts/process_asset_deletions.py`. Ver [`docs/core/05_ASSET_DELETION_GUIDE.md`](../core/05_ASSET_DELETION_GUIDE.md).
+> **Borrado físico en Cloudinary:** al eliminar una imagen, el `public_id` se encola en la tabla core `pending_asset_deletion` dentro de la misma transacción. Tras confirmar en BD, `BackgroundTasks` intenta borrar en Cloudinary solo los `public_id` de ese request; cualquier fallo queda en cola para purga administrativa (`/api/core/media/pending-deletions*`) o mediante `scripts/process_asset_deletions.py`. Ver [`docs/core/05_ASSET_DELETION_GUIDE.md`](../core/05_ASSET_DELETION_GUIDE.md).
 
 ---
 

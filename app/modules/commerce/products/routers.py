@@ -1,12 +1,16 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Query, UploadFile
 
 from app.auth.permissions import PermissionAction, PermissionChecker
 from app.auth.schemas import UserModulePermission
 from app.core.db import SessionDep
 from app.core.exceptions import NotFoundException
+from app.core.storage.asset_deletion import (
+    AssetDeletionService,
+    schedule_enqueued_asset_deletions,
+)
 from app.modules.commerce.constants import CommerceModuleSlug
 from app.modules.commerce.product_masters.schemas import (
     ProductMasterImageBulkDelete,
@@ -138,6 +142,7 @@ def update_product(
 def delete_product(
     id: UUID,
     session: SessionDep,
+    background_tasks: BackgroundTasks,
     _: UserModulePermission = Depends(
         PermissionChecker(
             module_slug=CommerceModuleSlug.GENERAL,
@@ -145,9 +150,11 @@ def delete_product(
         )
     ),
 ):
+    AssetDeletionService.reset_enqueued_tracking(session)
     service = ProductService(session)
     if not service.delete(id):
         raise NotFoundException(detail="Producto no encontrado")
+    schedule_enqueued_asset_deletions(background_tasks, session)
     return {"message": "Producto eliminado correctamente"}
 
 
@@ -240,6 +247,7 @@ def delete_product_image(
     id: UUID,
     image_id: UUID,
     session: SessionDep,
+    background_tasks: BackgroundTasks,
     _: UserModulePermission = Depends(
         PermissionChecker(
             module_slug=CommerceModuleSlug.GENERAL,
@@ -247,8 +255,10 @@ def delete_product_image(
         )
     ),
 ):
+    AssetDeletionService.reset_enqueued_tracking(session)
     service = ProductService(session)
     service.delete_image(id, image_id)
+    schedule_enqueued_asset_deletions(background_tasks, session)
     return {"message": "Fotografía eliminada correctamente"}
 
 
@@ -257,6 +267,7 @@ def bulk_delete_product_images(
     id: UUID,
     data: ProductMasterImageBulkDelete,
     session: SessionDep,
+    background_tasks: BackgroundTasks,
     _: UserModulePermission = Depends(
         PermissionChecker(
             module_slug=CommerceModuleSlug.GENERAL,
@@ -264,8 +275,11 @@ def bulk_delete_product_images(
         )
     ),
 ):
+    AssetDeletionService.reset_enqueued_tracking(session)
     service = ProductService(session)
     count = service.delete_images_bulk(id, data.image_ids)
+    if count > 0:
+        schedule_enqueued_asset_deletions(background_tasks, session)
     return {
         "message": f"{count} fotografías eliminadas correctamente",
         "deleted_count": count,

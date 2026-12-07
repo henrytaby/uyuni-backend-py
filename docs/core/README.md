@@ -14,7 +14,7 @@ El dominio `core` resuelve los siguientes desafíos arquitecturales de nivel emp
 4. **Catálogos Dinámicos de Sistema:** Exposición de proveedores de datos (`CoreRolesProvider`) para alimentar selectores y combos en el frontend de forma instantánea (`GET /api/catalogs/roles` y `/api/catalogs/bulk`).
 5. **Manifiestos Descentralizados:** Sincronización idempotente de grupos, módulos y rutas en el arranque del servidor sin requerir scripts SQL manuales.
 6. **Borrado Seguro de Assets (Outbox):** Cola persistente (`pending_asset_deletion`) para eliminar imágenes de Cloudinary sin acoplar la disponibilidad del proveedor externo a la transacción de negocio.
-7. **Gestión de Media:** Subida genérica de imágenes a Cloudinary (`POST /api/core/media/upload`) para avatares, productos, categorías y archivos generales.
+7. **Gestión de Media:** Subida genérica de imágenes a Cloudinary (`POST /api/core/media/upload`) y administración/purga de la cola de borrado (`/api/core/media/pending-deletions*`) para superusuarios.
 
 ---
 
@@ -28,7 +28,7 @@ La documentación se encuentra organizada en 5 volúmenes especializados:
 | **[02. Diccionario de Base de Datos](./02_DATABASE_DICTIONARY.md)** | DBAs, Fullstack Devs, Auditores | Diagrama Entidad-Relación (ERD) en estricto singular y diccionario de identidad, RBAC, auditoría, navegación y cola de borrado de assets. |
 | **[03. Guía de Integración Frontend (Usuarios)](./03_FRONTEND_INTEGRATION_GUIDE.md)** | Frontend Devs (Angular, PrimeNG) | Arquitectura de UI con pestañas (`p-tabs`), contratos TypeScript, consumo de endpoints REST de administración (`/api/core/users`). |
 | **[04. Guía de Integración Frontend (Mi Perfil)](./04_SELF_SERVICE_PROFILE_GUIDE.md)** | Frontend Devs (Angular, PrimeNG) | Endpoints de autoservicio (`/api/auth/me`), cambio de contraseña (`change-password`), contratos TypeScript y diseño de tarjetas. |
-| **[05. Borrado de Assets en Cloudinary](./05_ASSET_DELETION_GUIDE.md)** | Backend Devs, DevOps, Frontend Devs | Patrón Outbox (`pending_asset_deletion`), configuración de Cloudinary, script de reintentos, monitoreo y comportamiento esperado en la UI. |
+| **[05. Borrado de Assets en Cloudinary](./05_ASSET_DELETION_GUIDE.md)** | Backend Devs, DevOps, Frontend Devs | Patrón Outbox (`pending_asset_deletion`), drenado por request (`BackgroundTasks`), purga administrativa (`/api/core/media/pending-deletions*`), script CLI y comportamiento en UI. |
 
 ---
 
@@ -45,9 +45,10 @@ app/modules/core/
 ├── catalogs/           # Proveedores de catálogos dinámicos
 │   ├── __init__.py     # Registro de "roles" y "core_roles" en global_registry
 │   └── providers.py    # CoreRolesProvider (slug, name, icon, description)
-├── media/              # Submódulo de subida de imágenes
-│   ├── routers.py      # POST /api/core/media/upload
-│   └── schemas.py      # MediaUploadResponse
+├── media/              # Submódulo de gestión de imágenes y cola Cloudinary
+│   ├── repository.py   # PendingAssetDeletionRepository (filtros y paginación)
+│   ├── routers.py      # POST /upload y /pending-deletions* (superusuario)
+│   └── schemas.py      # MediaUploadResponse y schemas de pending_asset_deletion
 └── users/              # Submódulo transaccional de usuarios
     ├── __init__.py
     ├── models.py       # (Entidades importadas de app.models.user)
