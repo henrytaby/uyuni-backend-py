@@ -317,7 +317,6 @@ def run_migration(cache_dir: str, db_url: str, dry_run: bool = False) -> None:
                 continue
             code = clean_str(row[0])  # CAT-01
             name = clean_str(row[1])  # Hogar & Iluminación
-            icon = clean_str(row[2]) if len(row) > 2 else None
             desc = clean_str(row[3]) if len(row) > 3 else None
             typical = clean_str(row[4]) if len(row) > 4 else None
 
@@ -328,7 +327,6 @@ def run_migration(cache_dir: str, db_url: str, dry_run: bool = False) -> None:
                 category = Category(
                     code=code,
                     name=name,
-                    icon=icon,
                     description=desc,
                     typical_products=typical,
                 )
@@ -338,7 +336,6 @@ def run_migration(cache_dir: str, db_url: str, dry_run: bool = False) -> None:
                 cat_id = category.id
             else:
                 existing.name = name
-                existing.icon = icon
                 existing.description = desc
                 existing.typical_products = typical
                 if not dry_run:

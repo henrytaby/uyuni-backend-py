@@ -291,7 +291,6 @@ def test_commerce_catalog_providers(session: Session):
         Category(
             code="CAT-01",
             name="Hogar & Iluminación",
-            icon="💡",
         )
     )
 

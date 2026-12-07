@@ -1,0 +1,69 @@
+# .kilocodeignore — Kilo Code nunca debe indexar ni leer automáticamente estos paths
+# Creado para reducir el consumo de tokens de entrada en el backend (ver REVISION_TOKENS.md)
+#
+# Estimación de ahorro si Kilo Code estaba indexando todo el workspace:
+#   - docs/nestjs-migration/   ~191 KB / ~50K tokens (histórico, migración ya decidida)
+#   - docs/ai-interaction-manual/  ~151 KB / ~40K tokens (manuales de prompt, ref only)
+#   - docs/auditoria/          ~39 KB / ~10K tokens (auditorías enterprise)
+#   - docs/manuales/           ~22 KB / ~6K tokens (manuales operativos)
+#   - tests/test_commerce.py   ~204 KB / ~54K tokens (test file enorme)
+#   - package-lock.json        ~56 KB / ~15K tokens
+
+# === Documentación histórica / migraciones ya decididas ===
+docs/nestjs-migration/
+docs/ai-interaction-manual/
+docs/auditoria/
+docs/manuales/
+
+# === Tests enormes (recomendado: dividir tests/test_commerce.py en archivos por módulo) ===
+# Descomenta si NO quieres que Kilo Code indexe tests/ automáticamente:
+# tests/test_commerce.py
+
+# === Lock files ===
+package-lock.json
+yarn.lock
+pnpm-lock.yaml
+
+# === Build / cache / dependencies ===
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+*.egg-info/
+dist/
+build/
+node_modules/
+venv/
+.venv/
+
+# === Data / seeds ===
+data/
+seeds/*.json
+seeds/*.csv
+
+# === Environment files ===
+.env
+.env.*
+!.env.example
+
+# === IDE / editor cache ===
+.vscode/
+.idea/
+.cache/
+
+# === Logs ===
+*.log
+venv/log/
+
+# === OS files ===
+.DS_Store
+Thumbs.db
+
+# === Static assets grandes ===
+app/static/*.png
+app/static/*.jpg
+app/static/*.zip

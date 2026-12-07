@@ -14,7 +14,6 @@ def catalog_data_fixture(session: Session):
         code="CAT-01",
         name="Electrónica",
         description="Dispositivos y gadgets",
-        icon="pi pi-bolt",
         is_active=True,
     )
     cat2 = Category(
@@ -22,7 +21,6 @@ def catalog_data_fixture(session: Session):
         code="CAT-02",
         name="Herramientas",
         description="Herramientas eléctricas y manuales",
-        icon="pi pi-wrench",
         is_active=True,
     )
 

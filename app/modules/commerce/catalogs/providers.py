@@ -20,17 +20,9 @@ from app.modules.commerce.storage_locations.models import StorageLocation
 
 class CommerceCategoriesProvider(CatalogProvider):
     def get_items(self, session: Session, **kwargs) -> list[CatalogItemSchema]:
-        query = select(Category.id, Category.name, Category.icon).order_by(
-            Category.code
-        )
+        query = select(Category.id, Category.name).order_by(Category.code)
         results = session.exec(query).all()
-        return [
-            CatalogItemSchema(
-                value=r[0],
-                label=f"{r[2]} {r[1]}" if r[2] else r[1],
-            )
-            for r in results
-        ]
+        return [CatalogItemSchema(value=r[0], label=r[1]) for r in results]
 
 
 class CommerceStorageLocationsProvider(CatalogProvider):

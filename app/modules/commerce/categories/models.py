@@ -18,9 +18,6 @@ class Category(BaseModel, AuditMixin, table=True):
     name: str = Field(
         max_length=150, index=True, description="Nombre oficial de la categoría"
     )
-    icon: str | None = Field(
-        default=None, max_length=10, description="Emoji o icono de la categoría"
-    )
     description: str | None = Field(default=None, max_length=1000)
     typical_products: str | None = Field(
         default=None, max_length=1000, description="Ejemplos típicos de productos"
