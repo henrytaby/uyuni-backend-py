@@ -235,27 +235,8 @@ class ProductMasterRead(ProductMasterBase):
 
 
 # =========================================================================
-# Schemas para Extracción e Importación de Imágenes Externas
+# Schemas para Importación de Imágenes Externas
 # =========================================================================
-class ScrapedImageCandidate(BaseModel):
-    url: str
-    thumbnail_url: str | None = None
-    width: int | None = None
-    height: int | None = None
-    alt: str | None = None
-
-
-class ScrapedImagesResponse(BaseModel):
-    source_url: str
-    platform: str
-    images: list[ScrapedImageCandidate]
-    warning: str | None = None
-
-
-class ScrapeImagesRequest(BaseModel):
-    url: str
-
-
 class ImportExternalImagesRequest(BaseModel):
     image_urls: list[str]
     image_type: str = "CATALOG"

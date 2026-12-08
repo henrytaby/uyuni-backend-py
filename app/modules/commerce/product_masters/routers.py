@@ -33,8 +33,6 @@ from app.modules.commerce.product_masters.schemas import (
     ProductMasterListQuery,
     ProductMasterRead,
     ProductMasterUpdate,
-    ScrapedImagesResponse,
-    ScrapeImagesRequest,
 )
 from app.modules.commerce.product_masters.service import ProductMasterService
 
@@ -417,33 +415,6 @@ async def upload_product_images(
         product_id=product_id,
     )
     return [ProductImageRead.model_validate(img) for img in created]
-
-
-@router.post(
-    "/{id}/images/scrape-preview",
-    response_model=ScrapedImagesResponse,
-    summary="Previsualizar extracción de fotos desde una URL externa",
-    description=(
-        "Escanea la página del producto externo (Amazon, eBay, Alibaba o web) "
-        "y extrae imágenes en alta resolución disponibles antes de importar."
-    ),
-)
-def scrape_product_images_preview(
-    session: SessionDep,
-    id: UUID,
-    data: ScrapeImagesRequest,
-    _: UserModulePermission = Depends(
-        PermissionChecker(
-            module_slug=CommerceModuleSlug.GENERAL,
-            required_permission=PermissionAction.READ,
-        )
-    ),
-) -> ScrapedImagesResponse:
-    service = ProductMasterService(session)
-    master = service.get_by_id(id)
-    if not master:
-        raise NotFoundException("Ficha maestra no encontrada")
-    return service.scrape_external_images(data.url)
 
 
 @router.post(

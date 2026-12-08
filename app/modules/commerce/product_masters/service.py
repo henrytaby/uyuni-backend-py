@@ -28,10 +28,7 @@ from app.modules.commerce.product_masters.schemas import (
     ProductImageUpdate,
     ProductMasterExternalLinkReorderItem,
     ProductMasterExternalLinkUpdate,
-    ScrapedImageCandidate,
-    ScrapedImagesResponse,
 )
-from app.modules.commerce.product_masters.scraper import media_scraper
 from app.modules.commerce.products.models import Product
 
 logger = structlog.get_logger(__name__)
@@ -820,24 +817,6 @@ class ProductMasterService:
 
         self.session.refresh(img)
         return img
-
-    def scrape_external_images(self, url: str) -> ScrapedImagesResponse:
-        res = media_scraper.scrape(url)
-        return ScrapedImagesResponse(
-            source_url=res.source_url,
-            platform=res.platform,
-            images=[
-                ScrapedImageCandidate(
-                    url=item.url,
-                    thumbnail_url=item.thumbnail_url,
-                    width=item.width,
-                    height=item.height,
-                    alt=item.alt,
-                )
-                for item in res.images
-            ],
-            warning=res.warning,
-        )
 
     def import_external_images(
         self,

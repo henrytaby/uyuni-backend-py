@@ -389,29 +389,9 @@ Elimina el archivo físico de Cloudinary (usando su `public_id`) y el registro d
 
 ---
 
-### I. Extracción e Importación de Imágenes Externas (Scraping)
+### I. Importación de Imágenes Externas y Eliminación Masiva
 
-**1. Previsualizar imágenes de una URL** (Amazon, eBay, Alibaba o web genérica):
-
-```http
-POST /api/commerce/product-masters/{id}/images/scrape-preview
-Content-Type: application/json
-```
-```json
-{ "url": "https://www.amazon.com/dp/B08XYZ123" }
-```
-```json
-{
-  "source_url": "https://www.amazon.com/dp/B08XYZ123",
-  "platform": "AMAZON",
-  "images": [
-    { "url": "https://m.media-amazon.com/images/I/...jpg", "thumbnail_url": null, "width": 1600, "height": 1600, "alt": null }
-  ],
-  "warning": null
-}
-```
-
-**2. Importar las imágenes seleccionadas a Cloudinary** (servidor-a-servidor):
+**1. Importar imágenes externas por URL directa a Cloudinary** (servidor-a-servidor):
 
 ```http
 POST /api/commerce/product-masters/{id}/images/import-external
@@ -425,7 +405,7 @@ Content-Type: application/json
 }
 ```
 
-**3. Eliminación masiva atómica** (también disponible para la ficha maestra):
+**2. Eliminación masiva atómica** (también disponible para la ficha maestra):
 
 ```http
 POST /api/commerce/product-masters/{id}/images/bulk-delete
