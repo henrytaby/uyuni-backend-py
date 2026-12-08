@@ -111,12 +111,29 @@ class ProductService:
         )
         return self.session.exec(stmt).first()
 
+    def _batch_counts_synced_with_products(self, batch_id: UUID | None) -> bool:
+        """Indica si el conteo del lote coincide con los productos registrados."""
+        if not batch_id:
+            return False
+        from app.modules.commerce.batches.models import Batch
+
+        batch = self.session.get(Batch, batch_id)
+        if not batch:
+            return False
+        total_initial = self.session.exec(
+            select(func.coalesce(func.sum(Product.initial_quantity), 0)).where(
+                Product.batch_id == batch_id
+            )
+        ).one()
+        return batch.initial_items_count <= int(total_initial)
+
     def update(self, id: UUID, data: dict) -> Product | None:
         product = self.repository.get_by_id(id)
         if not product:
             return None
 
         old_batch_id = product.batch_id
+        force_old_batch = self._batch_counts_synced_with_products(old_batch_id)
 
         # Proteger campos derivados contra manipulaciones manuales en payload
         data.pop("sold_quantity", None)
@@ -134,6 +151,18 @@ class ProductService:
         for key, value in data.items():
             setattr(product, key, value)
 
+        if old_batch_id != product.batch_id and "cost_price" not in data:
+            from app.modules.commerce.batches.models import Batch
+
+            target_batch = (
+                self.session.get(Batch, product.batch_id) if product.batch_id else None
+            )
+            if target_batch is None or target_batch.costing_method in (
+                "WEIGHTED_RETAIL",
+                "FLAT_AVERAGE",
+            ):
+                product.cost_price = None
+
         # Recalculate available stock and status
         product.recompute_stock_and_status()
 
@@ -146,9 +175,18 @@ class ProductService:
         ):
             self.session.add(product)
             if product.batch_id:
-                batch_service.recalculate_from_products(product.batch_id, commit=False)
+                same_batch = product.batch_id == old_batch_id
+                batch_service.recalculate_from_products(
+                    product.batch_id,
+                    force_product_counts=(force_old_batch if same_batch else False),
+                    commit=False,
+                )
             if old_batch_id and old_batch_id != product.batch_id:
-                batch_service.recalculate_from_products(old_batch_id, commit=False)
+                batch_service.recalculate_from_products(
+                    old_batch_id,
+                    force_product_counts=force_old_batch,
+                    commit=False,
+                )
 
         self.session.refresh(product)
         return product
@@ -186,6 +224,7 @@ class ProductService:
         public_ids = [img.public_id for img in images if img.public_id]
 
         batch_id = product.batch_id
+        force_batch_counts = self._batch_counts_synced_with_products(batch_id)
         with atomic(
             self.session,
             "No se puede eliminar el producto porque tiene registros "
@@ -196,7 +235,9 @@ class ProductService:
                 from app.modules.commerce.batches.service import BatchService
 
                 BatchService(self.session).recalculate_from_products(
-                    batch_id, commit=False
+                    batch_id,
+                    force_product_counts=force_batch_counts,
+                    commit=False,
                 )
             if success:
                 AssetDeletionService(self.session).enqueue(

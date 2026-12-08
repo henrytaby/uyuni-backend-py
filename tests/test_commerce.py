@@ -5950,3 +5950,210 @@ def test_update_uses_row_lock(session: Session, monkeypatch: pytest.MonkeyPatch)
     assert updated is not None
     assert updated.customer_name == "Cliente Actualizado"
     assert locked_ids == [sale.id]
+
+
+def test_product_delete_shrinks_synced_batch_counts(session: Session):
+    """Al borrar productos de una caja sincronizada, sus conteos deben bajar a 0."""
+    batch_service = BatchService(session)
+    product_service = ProductService(session)
+    rnd = make_round(session)
+
+    batch = batch_service.create(
+        Batch(
+            code="LOT-DEL-SYNC",
+            name="Caja Borrado Sync",
+            investment_round_id=rnd.id,
+            purchase_price=500.0,
+            initial_items_count=0,
+        )
+    )
+    master = make_master(session, 9410, "Item Borrable")
+    prod = product_service.create(
+        Product(master_product_id=master.id, batch_id=batch.id, initial_quantity=1)
+    )
+
+    after_add = batch_service.get_by_id(batch.id)
+    assert after_add is not None
+    assert after_add.initial_items_count == 1
+    assert after_add.sellable_items_count == 1
+    assert after_add.unit_cost == 500.0
+
+    assert product_service.delete(prod.id) is True
+
+    after_delete = batch_service.get_by_id(batch.id)
+    assert after_delete is not None
+    assert after_delete.initial_items_count == 0
+    assert after_delete.sellable_items_count == 0
+    assert after_delete.unit_cost == 0.0
+
+
+def test_product_batch_transfer_updates_source_and_target_batches(session: Session):
+    """Mover un producto entre lotes descuenta origen, suma destino y limpia costo."""
+    batch_service = BatchService(session)
+    product_service = ProductService(session)
+    rnd = make_round(session)
+
+    batch_a = batch_service.create(
+        Batch(
+            code="LOT-SRC-A",
+            name="Lote Origen",
+            investment_round_id=rnd.id,
+            purchase_price=200.0,
+            initial_items_count=0,
+        )
+    )
+    batch_b = batch_service.create(
+        Batch(
+            code="LOT-DST-B",
+            name="Lote Destino",
+            investment_round_id=rnd.id,
+            purchase_price=600.0,
+            initial_items_count=0,
+        )
+    )
+
+    m1 = make_master(session, 9411, "Item Fijo A")
+    m2 = make_master(session, 9412, "Item Movido")
+    m3 = make_master(session, 9413, "Item Fijo B")
+
+    product_service.create(
+        Product(master_product_id=m1.id, batch_id=batch_a.id, initial_quantity=1)
+    )
+    p_moved = product_service.create(
+        Product(
+            master_product_id=m2.id,
+            batch_id=batch_a.id,
+            initial_quantity=1,
+            cost_price=100.0,
+        )
+    )
+    product_service.create(
+        Product(master_product_id=m3.id, batch_id=batch_b.id, initial_quantity=1)
+    )
+
+    assert batch_service.get_by_id(batch_a.id).initial_items_count == 2
+    assert batch_service.get_by_id(batch_b.id).initial_items_count == 1
+
+    updated = product_service.update(p_moved.id, {"batch_id": batch_b.id})
+    assert updated is not None
+    assert updated.batch_id == batch_b.id
+    assert updated.cost_price is None
+
+    a_after = batch_service.get_by_id(batch_a.id)
+    b_after = batch_service.get_by_id(batch_b.id)
+    assert a_after is not None and b_after is not None
+    assert a_after.initial_items_count == 1
+    assert a_after.sellable_items_count == 1
+    assert a_after.unit_cost == 200.0
+    assert b_after.initial_items_count == 2
+    assert b_after.sellable_items_count == 2
+    assert b_after.unit_cost == 300.0
+
+
+def test_product_master_stock_status_and_reviewed_filters(
+    session: Session, client: TestClient, superuser_token_headers: dict[str, str]
+) -> None:
+    """Filtra /product-masters/ y /count por stock_status e is_reviewed."""
+    master_service = ProductMasterService(session)
+    product_service = ProductService(session)
+
+    m_in_stock = master_service.create(
+        ProductMaster(item_number=9501, name="Con Stock Uno", is_reviewed=True)
+    )
+    m_multi_batch = master_service.create(
+        ProductMaster(item_number=9502, name="Con Stock Mixto", is_reviewed=False)
+    )
+    m_sold_out = master_service.create(
+        ProductMaster(item_number=9503, name="Agotado Vendido", is_reviewed=True)
+    )
+    m_no_inventory = master_service.create(
+        ProductMaster(item_number=9504, name="Sin Inventario", is_reviewed=False)
+    )
+
+    product_service.create(
+        Product(master_product_id=m_in_stock.id, initial_quantity=3, sold_quantity=1)
+    )
+    # Un lote agotado + un lote con stock => suma disponible > 0 (in_stock)
+    product_service.create(
+        Product(master_product_id=m_multi_batch.id, initial_quantity=1, sold_quantity=1)
+    )
+    product_service.create(
+        Product(master_product_id=m_multi_batch.id, initial_quantity=2, sold_quantity=0)
+    )
+    # Solo lote agotado => suma disponible == 0 (out_of_stock)
+    product_service.create(
+        Product(master_product_id=m_sold_out.id, initial_quantity=1, sold_quantity=1)
+    )
+
+    res_in = client.get(
+        "/api/commerce/product-masters/",
+        params={
+            "offset": 0,
+            "limit": 15,
+            "sort_by": "item_number",
+            "sort_order": "desc",
+            "stock_status": "in_stock",
+        },
+        headers=superuser_token_headers,
+    )
+    assert res_in.status_code == 200
+    assert [m["id"] for m in res_in.json()] == [
+        str(m_multi_batch.id),
+        str(m_in_stock.id),
+    ]
+    assert all(m["total_available_stock"] > 0 for m in res_in.json())
+
+    res_in_count = client.get(
+        "/api/commerce/product-masters/count",
+        params={"stock_status": "in_stock"},
+        headers=superuser_token_headers,
+    )
+    assert res_in_count.status_code == 200
+    assert res_in_count.json()["total"] == 2
+
+    res_out = client.get(
+        "/api/commerce/product-masters/",
+        params={
+            "sort_by": "item_number",
+            "sort_order": "asc",
+            "stock_status": "out_of_stock",
+        },
+        headers=superuser_token_headers,
+    )
+    assert res_out.status_code == 200
+    assert [m["id"] for m in res_out.json()] == [
+        str(m_sold_out.id),
+        str(m_no_inventory.id),
+    ]
+    assert all(m["total_available_stock"] == 0 for m in res_out.json())
+
+    res_out_count = client.get(
+        "/api/commerce/product-masters/count",
+        params={"stock_status": "out_of_stock"},
+        headers=superuser_token_headers,
+    )
+    assert res_out_count.status_code == 200
+    assert res_out_count.json()["total"] == 2
+
+    res_rev = client.get(
+        "/api/commerce/product-masters/",
+        params={"stock_status": "in_stock", "is_reviewed": "true"},
+        headers=superuser_token_headers,
+    )
+    assert res_rev.status_code == 200
+    assert [m["id"] for m in res_rev.json()] == [str(m_in_stock.id)]
+
+    res_empty = client.get(
+        "/api/commerce/product-masters/count",
+        params={"stock_status": ""},
+        headers=superuser_token_headers,
+    )
+    assert res_empty.status_code == 200
+    assert res_empty.json()["total"] == 4
+
+    res_invalid = client.get(
+        "/api/commerce/product-masters/",
+        params={"stock_status": "invalid_value"},
+        headers=superuser_token_headers,
+    )
+    assert res_invalid.status_code == 422

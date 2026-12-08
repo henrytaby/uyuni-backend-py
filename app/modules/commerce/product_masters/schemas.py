@@ -1,7 +1,8 @@
 from datetime import datetime
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, BeforeValidator, ConfigDict
 
 from app.core.filters import (
     BaseFilterParams,
@@ -14,6 +15,19 @@ from app.core.filters import (
 )
 
 
+def _normalize_stock_status(value: Any) -> Any:
+    if isinstance(value, str):
+        cleaned = value.strip().lower()
+        return cleaned or None
+    return value
+
+
+StockStatusFilter = Annotated[
+    Literal["in_stock", "out_of_stock"] | None,
+    BeforeValidator(_normalize_stock_status),
+]
+
+
 class ProductMasterFilterParams(BaseFilterParams):
     """Filtros estándar para listado y conteo de fichas maestras."""
 
@@ -22,9 +36,11 @@ class ProductMasterFilterParams(BaseFilterParams):
     storage_location_id: OptUUID = None
     storage_location_ids: MultiUUID = None
     is_active: OptBool = None
+    is_reviewed: OptBool = None
     has_video: OptBool = None
     is_published_marketplace: OptBool = None
     is_whatsapp_published: OptBool = None
+    stock_status: StockStatusFilter = None
     min_price: OptFloat = None
     max_price: OptFloat = None
 

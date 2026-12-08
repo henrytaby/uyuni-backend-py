@@ -1,13 +1,19 @@
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 from uuid import UUID
 
-from sqlalchemy import false
+from sqlalchemy import false, func
 from sqlmodel import Session, col, or_, select
 
-from app.core.filters import FilterOp, FilterSpec, accent_insensitive_ilike
+from app.core.filters import (
+    BaseFilterParams,
+    FilterOp,
+    FilterSpec,
+    accent_insensitive_ilike,
+)
 from app.core.repository import BaseRepository
 from app.modules.commerce.constants import parse_search_int
 from app.modules.commerce.product_masters.models import ProductMaster
+from app.modules.commerce.products.models import Product
 
 
 def build_product_master_search_filters(search: str) -> list[Any]:
@@ -47,6 +53,7 @@ class ProductMasterRepository(BaseRepository[ProductMaster]):
         "storage_location_id": FilterOp.EQ,
         "storage_location_ids": FilterSpec("storage_location_id", FilterOp.IN),
         "is_active": FilterOp.EQ,
+        "is_reviewed": FilterOp.EQ,
         "has_video": FilterOp.EQ,
         "is_published_marketplace": FilterOp.EQ,
         "is_whatsapp_published": FilterOp.EQ,
@@ -56,6 +63,40 @@ class ProductMasterRepository(BaseRepository[ProductMaster]):
 
     def __init__(self, session: Session):
         super().__init__(session, ProductMaster)
+
+    def _apply_filters(
+        self,
+        statement: Any,
+        filters: BaseFilterParams | Mapping[str, Any] | None = None,
+        extra_filters: list[Any] | None = None,
+    ) -> Any:
+        statement = super()._apply_filters(
+            statement, filters=filters, extra_filters=extra_filters
+        )
+        raw_stock_status = (
+            getattr(filters, "stock_status", None)
+            if isinstance(filters, BaseFilterParams)
+            else filters.get("stock_status")
+            if isinstance(filters, Mapping)
+            else None
+        )
+        stock_status = (
+            raw_stock_status.strip().lower()
+            if isinstance(raw_stock_status, str)
+            else None
+        )
+        if stock_status in ("in_stock", "out_of_stock"):
+            in_stock_ids = (
+                select(col(Product.master_product_id))
+                .where(col(Product.master_product_id).is_not(None))
+                .group_by(col(Product.master_product_id))
+                .having(func.coalesce(func.sum(col(Product.available_quantity)), 0) > 0)
+            )
+            if stock_status == "in_stock":
+                statement = statement.where(col(ProductMaster.id).in_(in_stock_ids))
+            else:
+                statement = statement.where(~col(ProductMaster.id).in_(in_stock_ids))
+        return statement
 
     def _apply_search(self, statement: Any, search: str | None = None) -> Any:
         if not search:
