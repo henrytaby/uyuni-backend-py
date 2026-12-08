@@ -910,6 +910,7 @@ def test_commerce_catalogs_and_search(
             name="Teclado Mecánico RGB Test",
             official_price=350.0,
             minimum_price=300.0,
+            cover_image_url="https://res.cloudinary.com/demo/image/upload/kb999.jpg",
             is_active=True,
         )
     )
@@ -937,7 +938,15 @@ def test_commerce_catalogs_and_search(
     )
     assert res.status_code == 200
     catalog_data = res.json()
-    assert any(it["label"] == "#999 - Teclado Mecánico RGB Test" for it in catalog_data)
+    target_label = "#999 - Teclado Mecánico RGB Test"
+    matched_catalog = next(
+        (it for it in catalog_data if it["label"] == target_label),
+        None,
+    )
+    assert matched_catalog is not None
+    assert matched_catalog["extra"] == {
+        "cover_image_url": "https://res.cloudinary.com/demo/image/upload/kb999.jpg"
+    }
 
     # 4. Probar endpoint masivo POST /api/catalogs/bulk
     bulk_payload = {

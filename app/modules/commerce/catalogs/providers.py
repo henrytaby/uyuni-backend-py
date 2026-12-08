@@ -164,11 +164,21 @@ class CommerceDeliveryStatusesProvider(CatalogProvider):
 class CommerceProductMastersProvider(CatalogProvider):
     def get_items(self, session: Session, **kwargs) -> list[CatalogItemSchema]:
         query = (
-            select(ProductMaster.id, ProductMaster.item_number, ProductMaster.name)
+            select(
+                ProductMaster.id,
+                ProductMaster.item_number,
+                ProductMaster.name,
+                ProductMaster.cover_image_url,
+            )
             .where(ProductMaster.is_active == True)  # noqa: E712
             .order_by(col(ProductMaster.item_number))
         )
         results = session.exec(query).all()
         return [
-            CatalogItemSchema(value=r[0], label=f"#{r[1]} - {r[2]}") for r in results
+            CatalogItemSchema(
+                value=r[0],
+                label=f"#{r[1]} - {r[2]}",
+                extra={"cover_image_url": r[3]} if r[3] else None,
+            )
+            for r in results
         ]
