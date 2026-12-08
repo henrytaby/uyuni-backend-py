@@ -4,7 +4,7 @@ from uuid import UUID
 
 from sqlalchemy import select as sa_select
 from sqlalchemy.orm import selectinload
-from sqlmodel import Session, col, func, select
+from sqlmodel import Session, col, func, or_, select
 
 from app.core.filters import BaseFilterParams
 from app.core.transactions import atomic
@@ -245,6 +245,10 @@ class BatchService:
 
         from app.modules.commerce.products.models import Product
 
+        # Garantizar que cambios pendientes en productos (ej. status=SCRAPPED o merma)
+        # sean visibles antes de consultar totales y prorrateos.
+        self.session.flush()
+
         # Consultar conteos reales agregados de la tabla de productos
         statement = select(
             func.coalesce(func.sum(Product.initial_quantity), 0),
@@ -295,8 +299,9 @@ class BatchService:
         else:
             self.session.flush()
 
-        if revalue_sales:
-            self.revalue_batch_sales(batch_id, batch.unit_cost, commit=commit)
+        self._revalue_batch_after_recalculate(
+            batch, revalue_sales=revalue_sales, commit=commit
+        )
 
         # Sincronizar estado financiero del lote
         self.sync_financial_status(batch_id, commit=commit)
@@ -305,6 +310,45 @@ class BatchService:
             self._sync_round(batch.investment_round_id, commit=commit)
 
         return batch
+
+    def _batch_has_prorated_costs(self, batch_id: UUID) -> bool:
+        """Indica si algún producto del lote ya tiene un costo prorrateado asignado."""
+        from app.modules.commerce.products.models import Product
+
+        return (
+            self.session.exec(
+                select(col(Product.id))
+                .where(
+                    Product.batch_id == batch_id,
+                    col(Product.cost_price).is_not(None),
+                )
+                .limit(1)
+            ).first()
+            is not None
+        )
+
+    def _revalue_batch_after_recalculate(
+        self, batch: Batch, *, revalue_sales: bool, commit: bool
+    ) -> None:
+        """Revalúa costos de productos/ventas según el método de costeo del lote."""
+        if batch.costing_method in ("SPECIFIC_ITEM", "ON_DEMAND", "WHOLESALE"):
+            if revalue_sales:
+                self._revalue_sales_by_product_costs(batch.id, commit=commit)
+            return
+
+        if batch.costing_method == "WEIGHTED_RETAIL" and self._batch_has_prorated_costs(
+            batch.id
+        ):
+            self.allocate_relative_costs(
+                batch.id,
+                revalue_sales=revalue_sales,
+                commit=commit,
+                sync_round=False,
+            )
+            return
+
+        if revalue_sales:
+            self.revalue_batch_sales(batch.id, batch.unit_cost, commit=commit)
 
     @staticmethod
     def _resolve_financial_status(total_cost: float, collected_amount: float) -> str:
@@ -648,33 +692,14 @@ class BatchService:
 
         return BatchPortfolioReportRead(summary=summary, items=items)
 
-    def revalue_batch_sales(
-        self, batch_id: UUID, new_unit_cost: float, *, commit: bool = True
+    def _recalculate_affected_sales(
+        self, affected_sale_ids: set[UUID], *, commit: bool = True
     ) -> int:
-        """
-        Revalúa todas las ventas históricas asociadas a este lote.
-        Actualiza sale_item.unit_cost, net_margin, y el total_cost y net_profit.
-        Retorna la cantidad de ventas recalculadas.
-        """
-        from app.modules.commerce.products.models import Product
+        """Recalcula total_cost y net_profit en las ventas cabecera afectadas."""
         from app.modules.commerce.sales.models import Sale, SaleItem
-
-        # Buscar ítems de ventas para productos pertenecientes a esta caja
-        stmt = select(SaleItem).join(Product).where(Product.batch_id == batch_id)
-        sale_items = self.session.exec(stmt).all()
-
-        affected_sale_ids: set[UUID] = set()
-        for item in sale_items:
-            item.unit_cost = new_unit_cost
-            item.net_margin = round(
-                item.total_price - (new_unit_cost * item.quantity), 2
-            )
-            self.session.add(item)
-            affected_sale_ids.add(item.sale_id)
 
         self.session.flush()
 
-        # Recalcular las ventas cabecera afectadas
         for sale_id in affected_sale_ids:
             sale = self.session.get(Sale, sale_id)
             if not sale:
@@ -694,11 +719,40 @@ class BatchService:
             self.session.flush()
         return len(affected_sale_ids)
 
+    def revalue_batch_sales(
+        self, batch_id: UUID, new_unit_cost: float, *, commit: bool = True
+    ) -> int:
+        """
+        Revalúa todas las ventas históricas asociadas a este lote.
+        Actualiza sale_item.unit_cost, net_margin, y el total_cost y net_profit.
+        Retorna la cantidad de ventas recalculadas.
+        """
+        from app.modules.commerce.products.models import Product
+        from app.modules.commerce.sales.models import SaleItem
+
+        # Buscar ítems de ventas para productos pertenecientes a esta caja
+        stmt = select(SaleItem).join(Product).where(Product.batch_id == batch_id)
+        sale_items = self.session.exec(stmt).all()
+
+        affected_sale_ids: set[UUID] = set()
+        for item in sale_items:
+            item.unit_cost = new_unit_cost
+            item.net_margin = round(
+                item.total_price - (new_unit_cost * item.quantity), 2
+            )
+            self.session.add(item)
+            affected_sale_ids.add(item.sale_id)
+
+        return self._recalculate_affected_sales(affected_sale_ids, commit=commit)
+
     def allocate_relative_costs(
         self,
         batch_id: UUID,
         basis: str = "published_price",
         revalue_sales: bool = True,
+        *,
+        commit: bool = True,
+        sync_round: bool = True,
     ) -> Batch | None:
         """
         Distribuye proporcionalmente el costo total de la caja entre todos sus
@@ -714,6 +768,20 @@ class BatchService:
 
         from app.modules.commerce.products.models import Product
 
+        # Limpiar cost_price en productos merma/sin unidades vendibles para evitar
+        # costos obsoletos en UI tras reclasificar una merma total (SCRAPPED).
+        excluded_stmt = select(Product).where(
+            Product.batch_id == batch_id,
+            or_(
+                Product.status == "SCRAPPED",
+                (col(Product.available_quantity) + col(Product.sold_quantity)) <= 0,
+            ),
+            col(Product.cost_price).is_not(None),
+        )
+        for excluded_prod in self.session.exec(excluded_stmt).all():
+            excluded_prod.cost_price = None
+            self.session.add(excluded_prod)
+
         # Seleccionar productos vendibles o vendidos (excluyendo mermas totales)
         stmt = select(Product).where(
             Product.batch_id == batch_id,
@@ -722,6 +790,11 @@ class BatchService:
         )
         products = list(self.session.exec(stmt).all())
         if not products:
+            if commit:
+                self.session.commit()
+                self.session.refresh(batch)
+            else:
+                self.session.flush()
             return batch
 
         def get_item_basis_price(prod: Product) -> float:
@@ -757,11 +830,14 @@ class BatchService:
             for p in products:
                 p.cost_price = flat_cost
                 self.session.add(p)
-            self.session.commit()
+            if commit:
+                self.session.commit()
+            else:
+                self.session.flush()
             if revalue_sales:
-                self.revalue_batch_sales(batch_id, flat_cost)
-            if batch.investment_round_id:
-                self._sync_round(batch.investment_round_id)
+                self.revalue_batch_sales(batch_id, flat_cost, commit=commit)
+            if sync_round and batch.investment_round_id:
+                self._sync_round(batch.investment_round_id, commit=commit)
             return batch
 
         cost_factor = batch.total_cost / total_basis
@@ -785,23 +861,28 @@ class BatchService:
         last_p.cost_price = last_item_cost
         self.session.add(last_p)
 
-        self.session.commit()
-        self.session.refresh(batch)
+        if commit:
+            self.session.commit()
+            self.session.refresh(batch)
+        else:
+            self.session.flush()
 
         if revalue_sales:
-            self._revalue_sales_by_product_costs(batch_id)
+            self._revalue_sales_by_product_costs(batch_id, commit=commit)
 
-        if batch.investment_round_id:
-            self._sync_round(batch.investment_round_id)
+        if sync_round and batch.investment_round_id:
+            self._sync_round(batch.investment_round_id, commit=commit)
 
         return batch
 
-    def _revalue_sales_by_product_costs(self, batch_id: UUID) -> int:
+    def _revalue_sales_by_product_costs(
+        self, batch_id: UUID, *, commit: bool = True
+    ) -> int:
         """
         Revalúa ventas históricas de un lote usando el cost_price específico.
         """
         from app.modules.commerce.products.models import Product
-        from app.modules.commerce.sales.models import Sale, SaleItem
+        from app.modules.commerce.sales.models import SaleItem
 
         stmt = select(SaleItem).join(Product).where(Product.batch_id == batch_id)
         sale_items = self.session.exec(stmt).all()
@@ -817,20 +898,4 @@ class BatchService:
             self.session.add(item)
             affected_sale_ids.add(item.sale_id)
 
-        self.session.flush()
-
-        for sale_id in affected_sale_ids:
-            sale = self.session.get(Sale, sale_id)
-            if not sale:
-                continue
-            all_items_stmt = select(SaleItem).where(SaleItem.sale_id == sale_id)
-            all_items = self.session.exec(all_items_stmt).all()
-            recalculated_total_cost = round(
-                sum(it.unit_cost * it.quantity for it in all_items), 2
-            )
-            sale.total_cost = recalculated_total_cost
-            sale.net_profit = round(sale.total_collected - recalculated_total_cost, 2)
-            self.session.add(sale)
-
-        self.session.commit()
-        return len(affected_sale_ids)
+        return self._recalculate_affected_sales(affected_sale_ids, commit=commit)

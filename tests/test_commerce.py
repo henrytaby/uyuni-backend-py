@@ -6272,3 +6272,135 @@ def test_product_stock_status_category_and_storage_location_filters(
         headers=superuser_token_headers,
     )
     assert res_invalid.status_code == 422
+
+
+def test_weighted_retail_merma_reprorates_instead_of_flattening_sales(
+    session: Session,
+) -> None:
+    """Marcar merma en WEIGHTED_RETAIL prorrateado debe re-prorratear ventas."""
+    batch_service = BatchService(session)
+    product_service = ProductService(session)
+    sale_service = SaleService(session)
+
+    batch = batch_service.create(
+        Batch(
+            code="BOX-MERMA-WEIGHTED",
+            name="Caja Amazon Prorrateada",
+            investment_round_id=make_round(session).id,
+            costing_method="WEIGHTED_RETAIL",
+            purchase_price=120.0,
+            freight_cost=0.0,
+        )
+    )
+    m_lamp = make_master(
+        session, 9601, "Lámpara Barata", published_price=30.0, minimum_price=20.0
+    )
+    m_purifier = make_master(
+        session, 9602, "Purificador Merma", published_price=60.0, minimum_price=40.0
+    )
+    m_exp = make_master(
+        session, 9603, "Equipo Caro", published_price=150.0, minimum_price=100.0
+    )
+
+    p_lamp = product_service.create(
+        Product(master_product_id=m_lamp.id, batch_id=batch.id, initial_quantity=1)
+    )
+    p_purifier = product_service.create(
+        Product(master_product_id=m_purifier.id, batch_id=batch.id, initial_quantity=1)
+    )
+    p_exp = product_service.create(
+        Product(master_product_id=m_exp.id, batch_id=batch.id, initial_quantity=1)
+    )
+
+    # Prorrateo inicial: base = 30 + 60 + 150 = 240, factor = 0.5 -> costos 15, 30, 75
+    batch_service.allocate_relative_costs(batch.id, basis="published_price")
+    sale = sale_service.create(
+        SaleCreate(
+            customer_name="Cliente Lámpara",
+            items=[SaleItemCreate(product_id=p_lamp.id, quantity=1, unit_price=30.0)],
+        )
+    )
+    assert sale.total_cost == 15.0
+    assert sale.net_profit == 15.0
+
+    # Marcar merma = 1 en el purificador (1 - 1 = 0 -> SCRAPPED)
+    product_service.update(p_purifier.id, {"merma_quantity": 1})
+
+    purifier_after = product_service.get_by_id(p_purifier.id)
+    lamp_after = product_service.get_by_id(p_lamp.id)
+    exp_after = product_service.get_by_id(p_exp.id)
+    batch_after = batch_service.get_by_id(batch.id)
+    sale_after = sale_service.get_by_id(sale.id)
+
+    assert purifier_after is not None and purifier_after.status == "SCRAPPED"
+    assert purifier_after.cost_price is None
+    assert lamp_after is not None and exp_after is not None and batch_after is not None
+    assert batch_after.sellable_items_count == 2
+    assert batch_after.unit_cost == 60.0  # Promedio simple que NO debe pisar la venta
+
+    # Nuevo prorrateo sobre base 30 + 150 = 180 (factor 120/180 = 2/3) -> 20 y 100
+    assert lamp_after.cost_price == 20.0
+    assert exp_after.cost_price == 100.0
+    assert sale_after is not None
+    assert sale_after.items[0].unit_cost == 20.0
+    assert sale_after.items[0].net_margin == 10.0
+    assert sale_after.total_cost == 20.0
+    assert sale_after.net_profit == 10.0
+
+
+def test_specific_item_recalculate_preserves_item_costs_on_sales(
+    session: Session,
+) -> None:
+    """En lotes SPECIFIC_ITEM, agregar ítems no debe pisar ventas con el promedio."""
+    batch_service = BatchService(session)
+    product_service = ProductService(session)
+    sale_service = SaleService(session)
+
+    batch = batch_service.create(
+        Batch(
+            code="BOX-SPEC-RECALC",
+            name="Lote Específico",
+            investment_round_id=make_round(session).id,
+            costing_method="SPECIFIC_ITEM",
+            purchase_price=0.0,
+            freight_cost=0.0,
+        )
+    )
+    m1 = make_master(
+        session, 9604, "Ítem Barato", published_price=40.0, minimum_price=30.0
+    )
+    m2 = make_master(
+        session, 9605, "Ítem Costoso", published_price=300.0, minimum_price=250.0
+    )
+
+    p1 = product_service.create(
+        Product(
+            master_product_id=m1.id,
+            batch_id=batch.id,
+            initial_quantity=1,
+            cost_price=20.0,
+        )
+    )
+    sale = sale_service.create(
+        SaleCreate(
+            customer_name="Cliente Específico",
+            items=[SaleItemCreate(product_id=p1.id, quantity=1, unit_price=40.0)],
+        )
+    )
+    assert sale.total_cost == 20.0
+
+    product_service.create(
+        Product(
+            master_product_id=m2.id,
+            batch_id=batch.id,
+            initial_quantity=1,
+            cost_price=200.0,
+        )
+    )
+
+    sale_after = sale_service.get_by_id(sale.id)
+    assert sale_after is not None
+    assert sale_after.items[0].unit_cost == 20.0
+    assert sale_after.items[0].net_margin == 20.0
+    assert sale_after.total_cost == 20.0
+    assert sale_after.net_profit == 20.0
