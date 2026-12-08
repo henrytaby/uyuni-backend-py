@@ -40,6 +40,8 @@ _EFFECTIVE_PRICE_FIELDS: dict[str, str] = {
 class ProductRepository(BaseRepository[Product]):
     searchable_fields = [
         "variant_name",
+        "supplier_name",
+        "supplier_phone",
         "status",
         "defect_detail",
     ]
@@ -55,6 +57,9 @@ class ProductRepository(BaseRepository[Product]):
         "max_cost_price": FilterSpec("cost_price", FilterOp.LTE),
         "min_available_qty": FilterSpec("available_quantity", FilterOp.GTE),
         "max_available_qty": FilterSpec("available_quantity", FilterOp.LTE),
+        "purchase_date_from": FilterSpec("purchase_date", FilterOp.DATE_FROM),
+        "purchase_date_to": FilterSpec("purchase_date", FilterOp.DATE_TO),
+        "supplier_name": FilterOp.ILIKE,
     }
     sortable_fields = frozenset(
         {
@@ -62,6 +67,8 @@ class ProductRepository(BaseRepository[Product]):
             "created_at",
             "updated_at",
             "variant_name",
+            "purchase_date",
+            "supplier_name",
             "sheet_row_id",
             "cost_price",
             "published_price",
@@ -170,6 +177,8 @@ class ProductRepository(BaseRepository[Product]):
                 build_product_master_id_subquery(cleaned)
             ),
             accent_insensitive_ilike(col(Product.variant_name), cleaned),
+            accent_insensitive_ilike(col(Product.supplier_name), cleaned),
+            accent_insensitive_ilike(col(Product.supplier_phone), cleaned),
             accent_insensitive_ilike(col(Product.status), cleaned),
             accent_insensitive_ilike(col(Product.defect_detail), cleaned),
         ]

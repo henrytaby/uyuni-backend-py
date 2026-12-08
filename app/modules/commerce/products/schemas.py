@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 from uuid import UUID
 
@@ -10,6 +10,7 @@ from app.core.filters import (
     MultiStr,
     MultiUUID,
     OptBool,
+    OptDate,
     OptFloat,
     OptInt,
     OptStr,
@@ -40,6 +41,9 @@ class ProductFilterParams(BaseFilterParams):
     max_cost_price: OptFloat = None
     min_available_qty: OptInt = None
     max_available_qty: OptInt = None
+    purchase_date_from: OptDate = None
+    purchase_date_to: OptDate = None
+    supplier_name: OptStr = None
 
 
 class ProductListQuery(ListQueryMixin, ProductFilterParams):
@@ -54,6 +58,9 @@ class ProductBase(BaseModel):
     batch_id: UUID | None = None
     sheet_row_id: int | None = None
     variant_name: str | None = None
+    purchase_date: date | None = None
+    supplier_name: str | None = None
+    supplier_phone: str | None = None
     cost_price: float | None = None
     published_price: float | None = None
     minimum_price: float | None = None
@@ -75,6 +82,9 @@ class ProductUpdate(BaseModel):
     batch_id: UUID | None = None
     sheet_row_id: int | None = None
     variant_name: str | None = None
+    purchase_date: date | None = None
+    supplier_name: str | None = None
+    supplier_phone: str | None = None
     cost_price: float | None = None
     published_price: float | None = None
     minimum_price: float | None = None

@@ -6413,3 +6413,120 @@ def test_specific_item_recalculate_preserves_item_costs_on_sales(
     assert sale_after.items[0].net_margin == 20.0
     assert sale_after.total_cost == 20.0
     assert sale_after.net_profit == 20.0
+
+
+def test_specific_item_product_direct_purchase_fields_api_and_prorated_guard(
+    session: Session, client: TestClient, superuser_token_headers: dict
+) -> None:
+    """SPECIFIC_ITEM persiste procedencia y fecha; los prorrateados la limpian."""
+    batch_service = BatchService(session)
+    round_obj = make_round(session)
+
+    batch_reventa = batch_service.create(
+        Batch(
+            code="REVENTA-TEST-01",
+            name="Reventa de Productos",
+            investment_round_id=round_obj.id,
+            costing_method="SPECIFIC_ITEM",
+            provider="Varios",
+        )
+    )
+    batch_amazon = batch_service.create(
+        Batch(
+            code="AMZ-TEST-01",
+            name="Amazon Prorrateado",
+            investment_round_id=round_obj.id,
+            costing_method="WEIGHTED_RETAIL",
+            purchase_price=500.0,
+        )
+    )
+    master = make_master(
+        session, 9606, "Enchufe Inteligente", published_price=110.0, minimum_price=90.0
+    )
+
+    # 1. Crear producto en SPECIFIC_ITEM con datos de vendedor y fecha específica
+    res_create = client.post(
+        "/api/commerce/products/",
+        headers=superuser_token_headers,
+        json={
+            "master_product_id": str(master.id),
+            "batch_id": str(batch_reventa.id),
+            "cost_price": 55.0,
+            "purchase_date": "2026-11-18",
+            "supplier_name": "  Juan Pérez Quispe  ",
+            "supplier_phone": " 71234567 ",
+        },
+    )
+    assert res_create.status_code == 200
+    created = res_create.json()
+    assert created["purchase_date"] == "2026-11-18"
+    assert created["supplier_name"] == "Juan Pérez Quispe"
+    assert created["supplier_phone"] == "71234567"
+
+    # 2. Buscar por nombre y teléfono del vendedor y filtrar por rango de fecha
+    res_search_name = client.get(
+        "/api/commerce/products/?search=Perez",
+        headers=superuser_token_headers,
+    )
+    assert res_search_name.status_code == 200
+    assert [item["id"] for item in res_search_name.json()] == [created["id"]]
+
+    res_search_phone = client.get(
+        "/api/commerce/products/?search=71234567",
+        headers=superuser_token_headers,
+    )
+    assert res_search_phone.status_code == 200
+    assert [item["id"] for item in res_search_phone.json()] == [created["id"]]
+
+    res_date_filter = client.get(
+        "/api/commerce/products/?purchase_date_from=2026-11-18&purchase_date_to=2026-11-18",
+        headers=superuser_token_headers,
+    )
+    assert res_date_filter.status_code == 200
+    assert [item["id"] for item in res_date_filter.json()] == [created["id"]]
+
+    # 3. Actualizar campos en SPECIFIC_ITEM
+    res_update = client.put(
+        f"/api/commerce/products/{created['id']}",
+        headers=superuser_token_headers,
+        json={
+            "purchase_date": "2026-11-20",
+            "supplier_name": "María Mamani",
+            "supplier_phone": "",
+        },
+    )
+    assert res_update.status_code == 200
+    updated = res_update.json()
+    assert updated["purchase_date"] == "2026-11-20"
+    assert updated["supplier_name"] == "María Mamani"
+    assert updated["supplier_phone"] is None
+
+    # 4. Mover producto a caja prorrateada limpia automáticamente procedencia directa
+    res_move = client.put(
+        f"/api/commerce/products/{created['id']}",
+        headers=superuser_token_headers,
+        json={"batch_id": str(batch_amazon.id)},
+    )
+    assert res_move.status_code == 200
+    moved = res_move.json()
+    assert moved["purchase_date"] is None
+    assert moved["supplier_name"] is None
+    assert moved["supplier_phone"] is None
+
+    # 5. Crear directamente en caja prorrateada ignora procedencia directa
+    res_prorated = client.post(
+        "/api/commerce/products/",
+        headers=superuser_token_headers,
+        json={
+            "master_product_id": str(master.id),
+            "batch_id": str(batch_amazon.id),
+            "purchase_date": "2026-11-22",
+            "supplier_name": "No debe guardarse",
+            "supplier_phone": "70000000",
+        },
+    )
+    assert res_prorated.status_code == 200
+    prorated = res_prorated.json()
+    assert prorated["purchase_date"] is None
+    assert prorated["supplier_name"] is None
+    assert prorated["supplier_phone"] is None

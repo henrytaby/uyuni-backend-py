@@ -14,13 +14,42 @@ from app.modules.commerce.product_masters.models import (
 from app.modules.commerce.products.models import Product
 from app.modules.commerce.products.repository import ProductRepository
 
+_PRORATED_COSTING_METHODS = ("WEIGHTED_RETAIL", "FLAT_AVERAGE")
+_DIRECT_PURCHASE_FIELDS = ("purchase_date", "supplier_name", "supplier_phone")
+
+
+def _clean_optional_text(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    return cleaned or None
+
 
 class ProductService:
     def __init__(self, session: Session):
         self.session = session
         self.repository = ProductRepository(session)
 
+    def _is_prorated_batch(self, batch_id: UUID | None) -> bool:
+        if not batch_id:
+            return False
+        from app.modules.commerce.batches.models import Batch
+
+        batch = self.session.get(Batch, batch_id)
+        return batch is not None and batch.costing_method in _PRORATED_COSTING_METHODS
+
+    @staticmethod
+    def _clear_direct_purchase_fields(product: Product) -> None:
+        product.purchase_date = None
+        product.supplier_name = None
+        product.supplier_phone = None
+
     def create(self, data: Product) -> Product:
+        data.supplier_name = _clean_optional_text(data.supplier_name)
+        data.supplier_phone = _clean_optional_text(data.supplier_phone)
+        if self._is_prorated_batch(data.batch_id):
+            self._clear_direct_purchase_fields(data)
+
         # Heredar precios de la Ficha Maestra si no se enviaron
         if data.master_product_id:
             master = self.session.get(ProductMaster, data.master_product_id)
@@ -144,26 +173,27 @@ class ProductService:
         data.pop("available_quantity", None)
         data.pop("status", None)
 
-        # Si el lote asociado es de prorrateo (ej. Amazon WEIGHTED_RETAIL),
-        # cost_price es derivado del lote, no editable a mano
-        if product.batch and product.batch.costing_method in (
-            "WEIGHTED_RETAIL",
-            "FLAT_AVERAGE",
-        ):
+        # Si el lote destino es de prorrateo (ej. Amazon WEIGHTED_RETAIL),
+        # cost_price y procedencia directa por ítem no son editables a mano
+        target_batch_id = data.get("batch_id", old_batch_id)
+        target_is_prorated = self._is_prorated_batch(target_batch_id)
+        if target_is_prorated:
             data.pop("cost_price", None)
+            for field in _DIRECT_PURCHASE_FIELDS:
+                data.pop(field, None)
+
+        for field in ("supplier_name", "supplier_phone"):
+            if field in data:
+                data[field] = _clean_optional_text(data[field])
 
         for key, value in data.items():
             setattr(product, key, value)
 
-        if old_batch_id != product.batch_id and "cost_price" not in data:
-            from app.modules.commerce.batches.models import Batch
-
-            target_batch = (
-                self.session.get(Batch, product.batch_id) if product.batch_id else None
-            )
-            if target_batch is None or target_batch.costing_method in (
-                "WEIGHTED_RETAIL",
-                "FLAT_AVERAGE",
+        if old_batch_id != product.batch_id:
+            if target_is_prorated:
+                self._clear_direct_purchase_fields(product)
+            if "cost_price" not in data and (
+                product.batch_id is None or target_is_prorated
             ):
                 product.cost_price = None
 

@@ -1,3 +1,4 @@
+from datetime import date
 from typing import TYPE_CHECKING, List, Optional
 from uuid import UUID
 
@@ -38,6 +39,22 @@ class Product(BaseModel, AuditMixin, table=True):
         default=None,
         max_length=100,
         description="Variante física o de diseño (ej: Luna vs Sistema Solar)",
+    )
+
+    # 3b. Procedencia de compra directa (cajas SPECIFIC_ITEM / Bazar / Reventa)
+    purchase_date: date | None = Field(
+        default=None,
+        description="Fecha de compra específica del ítem en cajas de costeo por ítem",
+    )
+    supplier_name: str | None = Field(
+        default=None,
+        max_length=150,
+        description="Nombre completo de la persona o proveedor de compra",
+    )
+    supplier_phone: str | None = Field(
+        default=None,
+        max_length=50,
+        description="Teléfono de contacto del vendedor o proveedor original",
     )
 
     # 4. Trazabilidad transitoria (Excel)
