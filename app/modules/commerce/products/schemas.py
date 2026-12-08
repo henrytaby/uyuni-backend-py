@@ -16,6 +16,7 @@ from app.core.filters import (
     OptUUID,
     SortOrder,
 )
+from app.modules.commerce.constants import StockStatusFilter
 
 
 class ProductFilterParams(BaseFilterParams):
@@ -26,6 +27,10 @@ class ProductFilterParams(BaseFilterParams):
     without_batch: OptBool = None
     master_product_id: OptUUID = None
     category_id: OptUUID = None
+    category_ids: MultiUUID = None
+    storage_location_id: OptUUID = None
+    storage_location_ids: MultiUUID = None
+    stock_status: StockStatusFilter = None
     status: OptStr = None
     statuses: MultiStr = None
     is_reviewed: OptBool = None

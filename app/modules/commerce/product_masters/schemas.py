@@ -1,8 +1,7 @@
 from datetime import datetime
-from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict
+from pydantic import BaseModel, ConfigDict
 
 from app.core.filters import (
     BaseFilterParams,
@@ -13,19 +12,7 @@ from app.core.filters import (
     OptStr,
     OptUUID,
 )
-
-
-def _normalize_stock_status(value: Any) -> Any:
-    if isinstance(value, str):
-        cleaned = value.strip().lower()
-        return cleaned or None
-    return value
-
-
-StockStatusFilter = Annotated[
-    Literal["in_stock", "out_of_stock"] | None,
-    BeforeValidator(_normalize_stock_status),
-]
+from app.modules.commerce.constants import StockStatusFilter
 
 
 class ProductMasterFilterParams(BaseFilterParams):

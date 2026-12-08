@@ -104,19 +104,42 @@ class ProductRepository(BaseRepository[Product]):
     def build_extra_filters(
         self,
         category_id: UUID | None = None,
+        category_ids: list[UUID] | None = None,
+        storage_location_id: UUID | None = None,
+        storage_location_ids: list[UUID] | None = None,
+        stock_status: str | None = None,
         min_price: float | None = None,
         max_price: float | None = None,
     ) -> list[Any] | None:
         """Construye cláusulas SQL relacionales compartidas entre listado y conteo."""
         extra_filters: list[Any] = []
+        master_conditions: list[Any] = []
         if category_id is not None:
+            master_conditions.append(col(ProductMaster.category_id) == category_id)
+        if category_ids:
+            master_conditions.append(col(ProductMaster.category_id).in_(category_ids))
+        if storage_location_id is not None:
+            master_conditions.append(
+                col(ProductMaster.storage_location_id) == storage_location_id
+            )
+        if storage_location_ids:
+            master_conditions.append(
+                col(ProductMaster.storage_location_id).in_(storage_location_ids)
+            )
+        if master_conditions:
             extra_filters.append(
                 col(Product.master_product_id).in_(
-                    select(col(ProductMaster.id)).where(
-                        col(ProductMaster.category_id) == category_id
-                    )
+                    select(col(ProductMaster.id)).where(*master_conditions)
                 )
             )
+
+        normalized_stock = (
+            stock_status.strip().lower() if isinstance(stock_status, str) else None
+        )
+        if normalized_stock == "in_stock":
+            extra_filters.append(col(Product.available_quantity) > 0)
+        elif normalized_stock == "out_of_stock":
+            extra_filters.append(col(Product.available_quantity) <= 0)
 
         if min_price is not None or max_price is not None:
             master_pub_sq = (

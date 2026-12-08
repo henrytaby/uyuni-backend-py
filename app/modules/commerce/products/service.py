@@ -68,6 +68,10 @@ class ProductService:
 
         extra_filters = self.repository.build_extra_filters(
             category_id=merged.get("category_id"),
+            category_ids=merged.get("category_ids"),
+            storage_location_id=merged.get("storage_location_id"),
+            storage_location_ids=merged.get("storage_location_ids"),
+            stock_status=merged.get("stock_status"),
             min_price=merged.get("min_price"),
             max_price=merged.get("max_price"),
         )

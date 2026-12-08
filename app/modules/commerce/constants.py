@@ -3,6 +3,9 @@ Constants and canonical domain enums for the Commerce module.
 """
 
 from enum import Enum
+from typing import Annotated, Any, Literal
+
+from pydantic import BeforeValidator
 
 
 class CommerceModuleSlug:
@@ -101,3 +104,17 @@ def parse_search_int(
     if val <= 0 or val > _PG_INT32_MAX:
         return None
     return val
+
+
+def normalize_stock_status(value: Any) -> Any:
+    """Normaliza el filtro de stock físico ('in_stock' | 'out_of_stock')."""
+    if isinstance(value, str):
+        cleaned = value.strip().lower()
+        return cleaned or None
+    return value
+
+
+StockStatusFilter = Annotated[
+    Literal["in_stock", "out_of_stock"] | None,
+    BeforeValidator(normalize_stock_status),
+]

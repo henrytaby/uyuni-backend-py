@@ -6157,3 +6157,118 @@ def test_product_master_stock_status_and_reviewed_filters(
         headers=superuser_token_headers,
     )
     assert res_invalid.status_code == 422
+
+
+def test_product_stock_status_category_and_storage_location_filters(
+    session: Session, client: TestClient, superuser_token_headers: dict[str, str]
+) -> None:
+    """Filtra /products/ y /count por stock, categoría y ubicación física."""
+    from app.modules.commerce.categories.models import Category
+    from app.modules.commerce.categories.service import CategoryService
+    from app.modules.commerce.storage_locations.models import StorageLocation
+    from app.modules.commerce.storage_locations.service import StorageLocationService
+
+    cat_a = CategoryService(session).create(
+        Category(code="CAT-PROD-A", name="Cat Prod A")
+    )
+    cat_b = CategoryService(session).create(
+        Category(code="CAT-PROD-B", name="Cat Prod B")
+    )
+    loc_a = StorageLocationService(session).create(
+        StorageLocation(code="EST-PA", name="Estante PA")
+    )
+    loc_b = StorageLocationService(session).create(
+        StorageLocation(code="EST-PB", name="Estante PB")
+    )
+
+    master_service = ProductMasterService(session)
+    product_service = ProductService(session)
+
+    m_a = master_service.create(
+        ProductMaster(
+            item_number=9601,
+            name="Prod Cat A Loc A",
+            category_id=cat_a.id,
+            storage_location_id=loc_a.id,
+        )
+    )
+    m_b = master_service.create(
+        ProductMaster(
+            item_number=9602,
+            name="Prod Cat B Loc B",
+            category_id=cat_b.id,
+            storage_location_id=loc_b.id,
+        )
+    )
+
+    p_in_stock = product_service.create(
+        Product(
+            master_product_id=m_a.id,
+            initial_quantity=3,
+            sold_quantity=1,
+            is_reviewed=True,
+        )
+    )
+    p_sold_out = product_service.create(
+        Product(
+            master_product_id=m_b.id,
+            initial_quantity=1,
+            sold_quantity=1,
+            is_reviewed=False,
+        )
+    )
+    p_scrapped = product_service.create(
+        Product(
+            master_product_id=m_a.id,
+            initial_quantity=1,
+            merma_quantity=1,
+            is_reviewed=False,
+        )
+    )
+
+    res_in = client.get(
+        "/api/commerce/products/",
+        params={"stock_status": "in_stock"},
+        headers=superuser_token_headers,
+    )
+    assert res_in.status_code == 200
+    assert [p["id"] for p in res_in.json()] == [str(p_in_stock.id)]
+
+    res_in_count = client.get(
+        "/api/commerce/products/count",
+        params={"stock_status": "in_stock"},
+        headers=superuser_token_headers,
+    )
+    assert res_in_count.status_code == 200
+    assert res_in_count.json()["total"] == 1
+
+    res_out = client.get(
+        "/api/commerce/products/",
+        params={"stock_status": "out_of_stock"},
+        headers=superuser_token_headers,
+    )
+    assert res_out.status_code == 200
+    assert {p["id"] for p in res_out.json()} == {str(p_sold_out.id), str(p_scrapped.id)}
+
+    res_loc = client.get(
+        "/api/commerce/products/",
+        params={"storage_location_id": str(loc_a.id), "stock_status": "out_of_stock"},
+        headers=superuser_token_headers,
+    )
+    assert res_loc.status_code == 200
+    assert [p["id"] for p in res_loc.json()] == [str(p_scrapped.id)]
+
+    res_cat_loc_count = client.get(
+        "/api/commerce/products/count",
+        params={"category_id": str(cat_b.id), "storage_location_id": str(loc_b.id)},
+        headers=superuser_token_headers,
+    )
+    assert res_cat_loc_count.status_code == 200
+    assert res_cat_loc_count.json()["total"] == 1
+
+    res_invalid = client.get(
+        "/api/commerce/products/",
+        params={"stock_status": "invalid_value"},
+        headers=superuser_token_headers,
+    )
+    assert res_invalid.status_code == 422
