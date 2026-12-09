@@ -160,3 +160,23 @@ class SaleItem(BaseModel, AuditMixin, table=True):
     @property
     def variant_name(self) -> str | None:
         return self.product.variant_name if self.product else None
+
+    @property
+    def batch_id(self) -> UUID | None:
+        return self.product.batch_id if self.product else None
+
+    @property
+    def batch_code(self) -> str | None:
+        return self.product.batch_code if self.product else None
+
+    @property
+    def batch_name(self) -> str | None:
+        return self.product.batch_name if self.product else None
+
+    @property
+    def batch_costing_method(self) -> str | None:
+        return (
+            self.product.batch.costing_method
+            if (self.product and self.product.batch)
+            else None
+        )

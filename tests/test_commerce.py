@@ -1,4 +1,5 @@
 import uuid
+from datetime import date
 
 import pytest
 from fastapi.testclient import TestClient
@@ -5888,7 +5889,16 @@ def test_get_sale_loads_relations_in_constant_queries(session: Session):
         loaded = service.get_by_id(sale_id)
         assert loaded is not None
         for item in loaded.items:
-            _ = (item.product_name, item.item_number, item.code, item.variant_name)
+            _ = (
+                item.product_name,
+                item.item_number,
+                item.code,
+                item.variant_name,
+                item.batch_id,
+                item.batch_code,
+                item.batch_name,
+                item.batch_costing_method,
+            )
         _ = loaded.channel_name
     finally:
         event.remove(engine, "before_cursor_execute", _record)
@@ -5900,10 +5910,12 @@ def test_get_sale_loads_relations_in_constant_queries(session: Session):
     ]
     master_selects = [s for s in statements if "commerce_product_master" in s]
     item_selects = [s for s in statements if "commerce_sale_item" in s]
+    batch_selects = [s for s in statements if "commerce_batch" in s]
 
     assert len(product_selects) <= 2, product_selects
     assert len(master_selects) <= 2, master_selects
     assert len(item_selects) <= 2, item_selects
+    assert len(batch_selects) <= 2, batch_selects
 
 
 def test_available_products_load_catalog_in_constant_queries(session: Session):
@@ -6530,3 +6542,169 @@ def test_specific_item_product_direct_purchase_fields_api_and_prorated_guard(
     assert prorated["purchase_date"] is None
     assert prorated["supplier_name"] is None
     assert prorated["supplier_phone"] is None
+
+
+def test_sales_list_exposes_item_batches_and_filters_without_duplicates(
+    client: TestClient, session: Session, superuser_token_headers: dict
+):
+    """Lista de ventas expone batch por ítem y soporta búsqueda/filtros cruzados."""
+    round_service = InvestmentRoundService(session)
+    batch_service = BatchService(session)
+    master_service = ProductMasterService(session)
+    product_service = ProductService(session)
+    sale_service = SaleService(session)
+
+    inv_round = round_service.create(
+        InvestmentRound(name="Ronda Ventas Batch", start_date=date(2026, 12, 1))
+    )
+    batch_normal = batch_service.create(
+        Batch(
+            code="AMZ-TEST-01",
+            name="Caja Amazon Normal",
+            investment_round_id=inv_round.id,
+            costing_method="WEIGHTED_RETAIL",
+            purchase_price=300.0,
+        )
+    )
+    batch_bazar = batch_service.create(
+        Batch(
+            code="BAZ-TEST-01",
+            name="Bazar Reventa",
+            investment_round_id=inv_round.id,
+            costing_method="SPECIFIC_ITEM",
+        )
+    )
+
+    m_lamp = master_service.create(
+        ProductMaster(
+            item_number=9410,
+            code="LAMP-PRO",
+            name="Lámpara Galaxia",
+            official_price=180.0,
+            minimum_price=100.0,
+        )
+    )
+    m_cam = master_service.create(
+        ProductMaster(
+            item_number=9411,
+            code="CAM-WIFI",
+            name="Cámara Seguridad WiFi",
+            official_price=220.0,
+            minimum_price=120.0,
+        )
+    )
+
+    p_lamp = product_service.create(
+        Product(
+            master_product_id=m_lamp.id,
+            batch_id=batch_normal.id,
+            variant_name="Astronauta",
+            cost_price=60.0,
+            initial_quantity=5,
+        )
+    )
+    p_cam_bazar = product_service.create(
+        Product(
+            master_product_id=m_cam.id,
+            batch_id=batch_bazar.id,
+            variant_name="Doble Lente",
+            cost_price=80.0,
+            initial_quantity=5,
+        )
+    )
+
+    # Venta mixta: 2 ítems de 2 batches distintos (normal + bazar)
+    sale_mixed = sale_service.create(
+        SaleCreate(
+            customer_name="Lucía Mixta",
+            customer_phone="78901234",
+            items=[
+                SaleItemCreate(product_id=p_lamp.id, quantity=2, unit_price=130.0),
+                SaleItemCreate(product_id=p_cam_bazar.id, quantity=1, unit_price=150.0),
+            ],
+        )
+    )
+    # Venta solo del lote normal
+    sale_normal_only = sale_service.create(
+        SaleCreate(
+            customer_name="Pedro Solo Normal",
+            customer_phone="71112233",
+            items=[
+                SaleItemCreate(product_id=p_lamp.id, quantity=1, unit_price=130.0),
+            ],
+        )
+    )
+
+    # 1. GET /sales/ devuelve metadata de batch en cada SaleItemRead
+    res_list = client.get(
+        "/api/commerce/sales/?search=Lucia",
+        headers=superuser_token_headers,
+    )
+    assert res_list.status_code == 200
+    data = res_list.json()
+    assert len(data) == 1
+    assert data[0]["id"] == str(sale_mixed.id)
+    assert data[0]["total_cost"] == 200.0  # (60*2) + 80
+    items_by_prod = {it["product_id"]: it for it in data[0]["items"]}
+    assert items_by_prod[str(p_lamp.id)]["batch_id"] == str(batch_normal.id)
+    assert items_by_prod[str(p_lamp.id)]["batch_code"] == "AMZ-TEST-01"
+    assert items_by_prod[str(p_lamp.id)]["batch_name"] == "Caja Amazon Normal"
+    assert items_by_prod[str(p_lamp.id)]["batch_costing_method"] == "WEIGHTED_RETAIL"
+    assert items_by_prod[str(p_cam_bazar.id)]["batch_id"] == str(batch_bazar.id)
+    assert items_by_prod[str(p_cam_bazar.id)]["batch_code"] == "BAZ-TEST-01"
+    assert items_by_prod[str(p_cam_bazar.id)]["batch_costing_method"] == "SPECIFIC_ITEM"
+
+    # 2. Búsqueda por producto (sin duplicar la venta mixta) y por teléfono
+    res_prod_search = client.get(
+        "/api/commerce/sales/?search=Lampara",
+        headers=superuser_token_headers,
+    )
+    assert res_prod_search.status_code == 200
+    found_ids = [s["id"] for s in res_prod_search.json()]
+    assert str(sale_mixed.id) in found_ids
+    assert str(sale_normal_only.id) in found_ids
+    assert len(found_ids) == len(set(found_ids))
+
+    res_count_cam = client.get(
+        "/api/commerce/sales/count?search=CAM-WIFI",
+        headers=superuser_token_headers,
+    )
+    assert res_count_cam.status_code == 200
+    assert res_count_cam.json()["total"] == 1
+
+    res_phone = client.get(
+        "/api/commerce/sales/?search=78901234",
+        headers=superuser_token_headers,
+    )
+    assert res_phone.status_code == 200
+    assert [s["id"] for s in res_phone.json()] == [str(sale_mixed.id)]
+
+    # 3. Búsqueda por código/nombre de batch
+    res_batch_search = client.get(
+        "/api/commerce/sales/?search=BAZ-TEST-01",
+        headers=superuser_token_headers,
+    )
+    assert res_batch_search.status_code == 200
+    assert [s["id"] for s in res_batch_search.json()] == [str(sale_mixed.id)]
+
+    # 4. Filtros estructurados por batch_id y costing_method (listado + count)
+    res_batch_filter = client.get(
+        f"/api/commerce/sales/?batch_id={batch_bazar.id}",
+        headers=superuser_token_headers,
+    )
+    assert res_batch_filter.status_code == 200
+    assert [s["id"] for s in res_batch_filter.json()] == [str(sale_mixed.id)]
+
+    res_method_filter = client.get(
+        "/api/commerce/sales/?costing_method=SPECIFIC_ITEM",
+        headers=superuser_token_headers,
+    )
+    assert res_method_filter.status_code == 200
+    assert [s["id"] for s in res_method_filter.json()] == [str(sale_mixed.id)]
+
+    res_method_count = client.get(
+        "/api/commerce/sales/count?costing_method=SPECIFIC_ITEM",
+        headers=superuser_token_headers,
+    )
+    assert res_method_count.status_code == 200
+    assert res_method_count.json()["total"] == 1

@@ -390,6 +390,19 @@ class SaleService:
                     )
                 )
 
+        batch_id = merged.pop("batch_id", None)
+        costing_method = merged.pop("costing_method", None)
+        master_product_id = merged.pop("master_product_id", None)
+        product_id = merged.pop("product_id", None)
+        item_rel_filter = SaleRepository.build_item_relation_filter(
+            batch_id=batch_id,
+            costing_method=costing_method,
+            master_product_id=master_product_id,
+            product_id=product_id,
+        )
+        if item_rel_filter is not None:
+            extra_filters.append(item_rel_filter)
+
         return merged, (extra_filters or None)
 
     def get_all(

@@ -41,6 +41,10 @@ class SaleFilterParams(BaseFilterParams):
     max_total: OptFloat = None
     min_profit: OptFloat = None
     max_profit: OptFloat = None
+    batch_id: OptUUID = None
+    costing_method: OptStr = None
+    master_product_id: OptUUID = None
+    product_id: OptUUID = None
 
 
 class SaleListQuery(ListQueryMixin, SaleFilterParams):
@@ -68,6 +72,10 @@ class SaleItemRead(SaleItemBase):
     code: str | None = None
     product_name: str = ""
     variant_name: str | None = None
+    batch_id: UUID | None = None
+    batch_code: str | None = None
+    batch_name: str | None = None
+    batch_costing_method: str | None = None
     unit_cost: float
     total_price: float
     net_margin: float
