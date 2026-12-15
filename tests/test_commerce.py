@@ -1637,6 +1637,76 @@ def test_product_master_external_links_api(
     assert res_master5.json()["marketplace_links_count"] == 0
 
 
+def test_update_product_master_does_not_duplicate_existing_links(
+    client: TestClient, superuser_token_headers: dict
+):
+    ref_url = "https://www.amazon.co.uk/Compatible-Control-Schedule-Function-Required/dp/B07QWKDT96"
+    mkt_url = "https://www.facebook.com/marketplace/item/123456/"
+    payload = {
+        "name": "Set de 2 Enchufes",
+        "description": "s",
+        "official_price": 10.0,
+        "minimum_price": 10.0,
+        "published_price": 10.0,
+        "currency": "BOB",
+        "external_info_url": ref_url,
+        "marketplace_url": mkt_url,
+        "features": "• test",
+        "is_active": True,
+    }
+
+    res_create = client.post(
+        "/api/commerce/product-masters/",
+        json=payload,
+        headers=superuser_token_headers,
+    )
+    assert res_create.status_code == 200
+    created = res_create.json()
+    master_id = created["id"]
+    assert created["reference_links_count"] == 1
+    assert created["marketplace_links_count"] == 1
+
+    # PUT inmediato con el mismo payload (como ocurre al guardar en el formulario)
+    res_update = client.put(
+        f"/api/commerce/product-masters/{master_id}",
+        json=payload,
+        headers=superuser_token_headers,
+    )
+    assert res_update.status_code == 200
+    updated = res_update.json()
+    assert updated["reference_links_count"] == 1
+    assert len(updated["reference_links"]) == 1
+    assert updated["reference_links"][0]["url"] == ref_url
+    assert updated["reference_links"][0]["is_primary"] is True
+    assert updated["marketplace_links_count"] == 1
+    assert len(updated["marketplace_links"]) == 1
+    assert updated["marketplace_links"][0]["url"] == mkt_url
+    assert updated["marketplace_links"][0]["is_primary"] is True
+
+    # Un enlace secundario enviado en PUT debe promoverse a primario sin duplicarse
+    second_ref = "https://spanish.alibaba.com/p-detail/enchufes-999.html"
+    res_add = client.post(
+        f"/api/commerce/product-masters/{master_id}/links",
+        json={"url": second_ref, "link_type": "REFERENCE"},
+        headers=superuser_token_headers,
+    )
+    assert res_add.status_code == 200
+    assert res_add.json()["is_primary"] is False
+
+    res_promote = client.put(
+        f"/api/commerce/product-masters/{master_id}",
+        json={"external_info_url": second_ref},
+        headers=superuser_token_headers,
+    )
+    assert res_promote.status_code == 200
+    promoted = res_promote.json()
+    assert promoted["reference_links_count"] == 2
+    assert promoted["external_info_url"] == second_ref
+    primaries = [lnk for lnk in promoted["reference_links"] if lnk["is_primary"]]
+    assert len(primaries) == 1
+    assert primaries[0]["url"] == second_ref
+
+
 def test_video_embed_resolution_and_multi_video_links_api(
     client: TestClient, superuser_token_headers: dict, session: Session
 ):

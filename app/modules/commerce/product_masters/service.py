@@ -273,22 +273,49 @@ class ProductMasterService:
         ):
             updated = self.repository.update(id, data, commit=False)
             if updated and initial_url and initial_url.strip():
-                self.add_external_link(
+                self._sync_legacy_external_link(
                     id,
                     url=initial_url.strip(),
                     link_type="REFERENCE",
-                    is_primary=True,
-                    commit=False,
                 )
             if updated and initial_mkt_url and initial_mkt_url.strip():
-                self.add_external_link(
+                self._sync_legacy_external_link(
                     id,
                     url=initial_mkt_url.strip(),
                     link_type="MARKETPLACE",
-                    is_primary=True,
-                    commit=False,
                 )
         return updated
+
+    def _sync_legacy_external_link(
+        self,
+        master_id: UUID,
+        url: str,
+        link_type: str,
+    ) -> None:
+        """Sincroniza enlaces heredados en PUT sin duplicar URLs existentes."""
+        clean_url = url.strip()
+        existing_links = self.get_external_links(master_id, link_type=link_type)
+        matching_link = next(
+            (lnk for lnk in existing_links if lnk.url.strip() == clean_url),
+            None,
+        )
+        if matching_link is None:
+            self.add_external_link(
+                master_id,
+                url=clean_url,
+                link_type=link_type,
+                is_primary=True,
+                commit=False,
+            )
+            return
+
+        if not matching_link.is_primary:
+            for lnk in existing_links:
+                should_be_primary = lnk.id == matching_link.id
+                if lnk.is_primary != should_be_primary:
+                    lnk.is_primary = should_be_primary
+                    self.session.add(lnk)
+            self.session.flush()
 
     def delete(self, id: UUID) -> bool:
         master = self.repository.get_by_id_for_update(id)
