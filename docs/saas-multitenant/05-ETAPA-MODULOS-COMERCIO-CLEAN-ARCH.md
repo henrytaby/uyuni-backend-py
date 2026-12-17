@@ -13,6 +13,7 @@
   - `SaleNumberSequence` (`commerce_sale_number_sequence`) usa PK compuesta `(tenant_id, name)`.
   - Al emitir una venta, tomar **`SELECT ... FOR UPDATE`** sobre la fila `(tenant_id, 'sale_number')` (o `pg_advisory_xact_lock`) dentro del UnitOfWork antes de incrementar `last_value` — garantiza que dos cajeros simultáneos del mismo tenant jamás obtengan el mismo `#sale_number`, manteniendo el contador actual del `Tenant #1`.
 - **Idempotency-Key en Ventas POS (Fix B5 — adelantado desde Etapa 6)**:
+  - Declarar `IDEMPOTENCY_RECORD_TTL_HOURS: int = 24` en `app/core/config.py` y `.env.example`.
   - Crear tabla `idempotency_record` (`id`, `tenant_id` NOT NULL + RLS, `user_id`, `method`, `path`, `idempotency_key`, `request_hash`, `status`, `response_status`, `response_body` JSONB, `expires_at`, `UNIQUE(tenant_id, user_id, method, path, idempotency_key)`).
   - Si `POST /commerce/sales` incluye `Idempotency-Key` (un `SELECT ... FOR UPDATE` no bloquea una fila inexistente, por eso la reserva concurrente se garantiza por constraint):
     - Dentro de un `begin_nested()` (**SAVEPOINT**), intentar `INSERT` en `idempotency_record` con `status = 'IN_PROGRESS'`.
@@ -34,6 +35,7 @@
 - Pool de 35 candidatos + expansión de sinónimos estrictamente aislado al `tenant_id` activo.
 - Personalizar prompt con `tenant.name` / moneda de `tenant.settings`.
 - Protegido con `require_plan_module("assistant_ai")` y `QuotaService.check_ai_quota`.
+- Añadir cooldown / circuit breaker ligero por proveedor IA cuando acumule N fallos seguidos para evitar latencia repetida por request.
 
 ### 1.4 `core/media`, `core/catalogs`, `tasks` y `scripts/` vigentes
 - **`core/media`**: subir a Cloudinary bajo `uyuni/{tenant_id}/...`, guardar tamaño en bytes, validar `QuotaService.check_storage_quota` y propagar `tenant_id` en `pending_asset_deletion`.
@@ -41,7 +43,7 @@
 - **`tasks`**: scopenadas por `tenant_id` y `scope_all`.
 - **Scripts operativos vigentes y limpieza**:
   - En `scripts/sync_siger.py` (si sigue en uso): exigir `--tenant-slug` / `--tenant-id` para inicializar `TenantContext`.
-  - En `scripts/process_asset_deletions.py`: ejecutar con contexto controlado de sistema/worker por `tenant_id` (y en Etapa 6 migra al worker `ARQ`/`Taskiq`).
+  - En `scripts/process_asset_deletions.py`: ejecutar con contexto controlado de sistema/worker por `tenant_id` (y en Etapa 6 migra al worker `ARQ`).
   - En `scripts/archive_audit.py`: tener en cuenta que `audit_log` es append-only para la app; archivado/purga histórica requiere rol de mantenimiento/particionado fuera del rol runtime.
   - **Limpieza de legado**: eliminar o archivar `scripts/sync_sheets_novabox.py` (junto con referencias residuales) ya que no se realiza migración desde hojas de cálculo y así nadie puede ejecutarlo sin `TenantContext`.
 
@@ -51,9 +53,9 @@
 
 1. **Lógica de dominio pura sin ORM**: Extraer cálculo de punto de equilibrio (`batches`), validación de tri-precio (`sales`) y reglas de margen a funciones/entidades puras testables sin DB.
 2. **DIP (`typing.Protocol`)**: Puertos para proveedores IA (Groq/Mistral/Gemini), almacenamiento de medios (Cloudinary/S3) y envío de emails.
-3. **Outbox Transaccional en lugar de Event Bus frágil**:
+3. **Outbox Transaccional Tipado en lugar de Event Bus frágil**:
    - No ejecutar side-effects ni mutaciones secundarias "mágicas" en handlers con commits implícitos.
-   - Si una operación de dominio genera un trabajo asíncrono (ej. borrar imagen en Cloudinary, enviar email de recibo, disparar webhook), registrar una fila en una tabla Outbox (`pending_asset_deletion` o `outbox_event` con `tenant_id`) **dentro de la misma transacción UnitOfWork** del caso de uso. Así nunca queda inconsistente si falla el servicio externo.
+   - Si una operación de dominio genera un trabajo asíncrono (ej. borrar imagen en Cloudinary, enviar email de recibo, disparar webhook), registrar una fila en una tabla Outbox (`pending_asset_deletion` o `outbox_event` con `tenant_id` + esquema **Pydantic tipado por `event_type`**) **dentro de la misma transacción UnitOfWork** del caso de uso. Así nunca queda inconsistente si falla el servicio externo.
 
 ---
 

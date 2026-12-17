@@ -41,6 +41,7 @@
 > **Pre-requisito**: Declarar `MIGRATION_DATABASE_URL: str | None = None` en `app/core/config.py` y `.env.example`; `alembic/env.py` debe leer `settings.MIGRATION_DATABASE_URL or settings.DATABASE_URL` (e importar todos los modelos nuevos). Desactivar `create_db_and_tables()` en `app/main.py` cuando `ENVIRONMENT == "production"`.
 
 ### Migración A — Expand (Rápida, sin locks largos)
+0. **Auditoría previa de esquema**: listar todas las PKs y FKs reales de las 23 tablas para confirmar que no existan restricciones ocultas ni dependencias adicionales a `role.slug` o PKs simples que requieran volverse compuestas.
 1. Crear `plan`, `tenant`, `tenant_user`, `tenant_invitation`.
 2. Insertar Plan inicial (`Enterprise / Founder`) y **Tenant #1** (tu negocio actual).
 3. Poblar `tenant_user` para todos los usuarios existentes asignados al Tenant #1 (marcando tu usuario principal como `is_owner = True`).
@@ -55,6 +56,7 @@
    - En PostgreSQL, actualizar en bucle por lotes (`LIMIT 5000` usando `ctid` o `id` hasta `rowcount == 0` con `COMMIT` entre lotes o pausa breve si hay tráfico) asignando `<TENANT_1_UUID>` en las 16 tablas estrictas y en registros históricos de `audit_log` / `user_log_login`.
 3. **Secuencia de ventas `commerce_sale_number_sequence`**:
    - Agregar `tenant_id` con `<TENANT_1_UUID>`, cambiar PK a `(tenant_id, name)` manteniendo exactamente el `last_value` actual para el Tenant #1.
+4. **Actualizar estadísticas (`ANALYZE`)**: en PostgreSQL, ejecutar `ANALYZE` sobre las tablas afectadas al concluir el backfill para que el query planner use estadísticas frescas antes de crear índices.
 
 ### Migración C — Índices Concurrentes y Contract
 1. **Índices fuera de transacción (`CONCURRENTLY` en PostgreSQL)**:

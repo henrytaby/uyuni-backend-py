@@ -15,7 +15,12 @@
   1. **Preservar `tenant_id` al rotar el Refresh Token**: `refresh_token` guarda el `tenant_id` de la sesión; `/refresh` mantiene ese mismo `tenant_id` en lugar de resetear al primer tenant del usuario.
   2. **Fix Concurrencia en `/refresh` (Refresh Rotation Race)**: Adquirir lock de fila (`SELECT ... FOR UPDATE`) sobre el registro de `refresh_token` dentro de la transacción de rotación para que dos requests simultáneos (ej. dos pestañas refrescando al mismo milisegundo) no disparen falsa alarma ni emitan dos tokens válidos.
   3. **Tokens de Invitación y Reset Single-Use Atómicos**: Usar actualización atómica `UPDATE ... WHERE token_hash = :h AND accepted_at IS NULL AND expires_at > now() RETURNING ...` (y comparación `hmac.compare_digest` cuando aplique), garantizando que una invitación nunca pueda aceptarse dos veces en paralelo.
-  4. **Cifrado de Secretos MFA**: Declarar `APP_ENCRYPTION_KEY: str | None = None` en `app/core/config.py` y `.env.example` (clave rotativa Fernet/AES-GCM independiente de `SECRET_KEY` del JWT) para el futuro `mfa_secret_encrypted`.
+  4. **Cifrado de Secretos MFA y Rotación JWT sin fricción**:
+     - Declarar `APP_ENCRYPTION_KEY: str | None = None` en `app/core/config.py` y `.env.example` (clave rotativa Fernet/AES-GCM independiente de `SECRET_KEY` del JWT) para el futuro `mfa_secret_encrypted`.
+     - Declarar `SECRET_KEY_PREVIOUS: str | None = None` y `TOKEN_EPOCH: int = 1` en `Settings` para rotar `SECRET_KEY` (`HS256`) sin invalidar tokens activos de golpe (y tener kill-switch global con `token_epoch`).
+  5. **Refactor SRP de `AuthService` (`app/auth/service.py`)**:
+     - Hoy `AuthService` (507 líneas) mezcla 7 responsabilidades (login/lockout/refresh/logout, perfil/avatar, password, creación de usuarios y menú RBAC). Separar limpiamente en `SessionService`, `UserProfileService` e `InvitationService` manteniendo compatibilidad de routers.
+     - Actualizar `AuditMiddleware` (`app/core/audit/middleware.py`) para leer `sub` como `user_id` UUID y extraer `tenant_id` del nuevo JWT.
 
 ---
 

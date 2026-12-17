@@ -27,8 +27,8 @@ Trabaja en `/opt/uyuni/uyuni-backend-py` implementando ÚNICAMENTE la **Etapa 1*
 4. **Migraciones Alembic No-Bloqueantes (Fix B4: Expand → Backfill batcheado → `CONCURRENTLY` → Contract)**:
    - Declarar `MIGRATION_DATABASE_URL: str | None = None` en `app/core/config.py` (`Settings`) y `.env.example`, importar todos los modelos nuevos en `alembic/env.py` y leer `settings.MIGRATION_DATABASE_URL or settings.DATABASE_URL`.
    - En `app/main.py`: no ejecutar `create_db_and_tables()` cuando `ENVIRONMENT == "production"`.
-   - Paso Expand: crear tablas SaaS, insertar Plan inicial y Tenant #1 por defecto, poblar `tenant_user`, agregar `tenant_id UUID NULL` y `role_id UUID NULL`.
-   - Paso Backfill: rellenar `role_id` desde `role.slug`; en PostgreSQL hacer backfill de `tenant_id` al Tenant #1 **por lotes (`LIMIT 5000` en loop)** para no bloquear el POS; migrar `commerce_sale_number_sequence` a PK compuesta `(tenant_id, name)` manteniendo `last_value`.
+   - Paso Expand: auditar todas las PKs/FKs de las 23 tablas existentes, crear tablas SaaS, insertar Plan inicial y Tenant #1 por defecto, poblar `tenant_user`, agregar `tenant_id UUID NULL` y `role_id UUID NULL`.
+   - Paso Backfill: rellenar `role_id` desde `role.slug`; en PostgreSQL hacer backfill de `tenant_id` al Tenant #1 **por lotes (`LIMIT 5000` en loop)** para no bloquear el POS; migrar `commerce_sale_number_sequence` a PK compuesta `(tenant_id, name)` manteniendo `last_value`; ejecutar `ANALYZE` sobre las tablas backfilleadas.
    - Paso Índices y Contract: crear índices compuestos y únicos parciales por tenant usando `CREATE INDEX CONCURRENTLY` dentro de `op.get_context().autocommit_block()` (cuando dialecto == `postgresql`); dropear FKs/columnas viejas `role_slug` y `UNIQUE` globales antiguos; aplicar `SET NOT NULL` solo tras verificar `0` nulos.
 5. **Compatibilidad temporal**: mantener los tests existentes en verde antes de Etapa 1.5/Etapa 2.
 

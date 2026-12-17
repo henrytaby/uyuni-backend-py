@@ -17,10 +17,12 @@ Trabaja en `/opt/uyuni/uyuni-backend-py` implementando ÚNICAMENTE la **Etapa 6*
    - Cliente Redis (`redis.asyncio` / `redis`) con degradación segura a PostgreSQL si `REDIS_URL` no está configurado o si Redis no responde momentáneamente (**nunca fail-open** en seguridad).
    - Distribuir caché de `TenantGuard` y `PermissionChecker` en Redis con invalidación inmediata ante cambios de membresía, rol o permisos.
    - Rate Limiting distribuido en Redis: por IP+email en `/auth/login`, y por `tenant_id` escalado según `plan.tier_level` en endpoints autenticados.
-2. **Worker de Colas (`ARQ` o `Taskiq`) consumiendo Outbox**:
-   - Procesar `pending_asset_deletion` en Cloudinary, envío de emails pendientes y limpieza periódica (`cron`) de `refresh_token` e `idempotency_record` expirados.
+2. **Worker de Colas `ARQ` sobre Redis consumiendo Outbox**:
+   - Usar **`ARQ`** (elegido en ADR-009) para procesar `pending_asset_deletion` en Cloudinary, envío de emails pendientes y limpieza periódica (`cron`) de `refresh_token`, `idempotency_record` vencidos (`> 24h`) y `user_log_login` antiguos (el archivado de `audit_log` se documenta aparte con rol de mantenimiento por ser append-only).
    - Documentar el servicio `systemd` adicional del worker para Oracle VPS.
-3. **Observabilidad SRE y Health Probes**:
+3. **Pool DB Configurable, Security Headers, Graceful Shutdown y Observabilidad SRE**:
+   - Declarar `DB_POOL_SIZE: int = 5` y `DB_MAX_OVERFLOW: int = 10` en `app/core/config.py` / `app/core/db.py`.
+   - Agregar middleware de Security HTTP Headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `HSTS` en prod) y cierre ordenado de pools DB/Redis en `lifespan()`.
    - Enriquecer `structlog` con `request_id`, `tenant_id`, `user_id` y redacción estricta de secretos (`password`, `token`, `refresh_token`, `access_token`, `api_key`, `mfa_secret`).
    - Exponer `GET /health/live` (200 sin DB) y `GET /health/ready` (verifica Postgres `SELECT 1` + Redis `PING` si habilitado, 503 si falla), **manteniendo `GET /health` compatible con `render.yaml`**.
 4. **API Versioning (`/api/v1`) y Config**:

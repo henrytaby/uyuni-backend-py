@@ -12,17 +12,18 @@ Trabaja en `/opt/uyuni/uyuni-backend-py` implementando ÚNICAMENTE la **Etapa 1.
 2. Inspecciona `app/core/db.py`, `app/core/repository.py`, `app/core/transactions.py`, `app/core/audit/middleware.py`, `app/auth/service.py` y todos los `session.commit()` en `app/modules/commerce/`.
 
 ### Alcance exacto de esta Etapa 1.5
-1. **UnitOfWork / `get_session` transaccional (`app/core/db.py` y `app/core/transactions.py`)**:
-   - Hacer que `get_session()` (o `UnitOfWork`) gestione una única transacción por request HTTP: commit único al finalizar sin excepciones y rollback automático ante cualquier excepción.
+1. **Clase `UnitOfWork` formalizada (`app/core/uow.py`)**:
+   - Definir `IUnitOfWork` (`typing.Protocol`) y `UnitOfWork` (`__enter__`, `__exit__`, `commit`, `rollback`, `begin_nested`) + dependency `get_uow()` / `get_session()` con única transacción por request HTTP.
    - Soportar `begin_nested()` (SAVEPOINT) cuando un caso de uso necesite capturar `IntegrityError` sin romper la transacción principal.
 2. **Eliminar `commit()` internos en `BaseRepository` (`app/core/repository.py`)**:
    - Cambiar `create`, `update`, `delete` para usar `self.session.flush()` (+ `refresh` donde aplique), removiendo la responsabilidad de `commit()` del repositorio (respetando SRP).
    - Actualizar los call sites que dependían de `commit=True` / `commit=False`.
-3. **Limpiar `session.commit()` dispersos en servicios**:
+3. **Limpiar `session.commit()` dispersos en servicios y scripts CLI**:
    - Migrar los `self.session.commit()` en `app/modules/commerce/*/service.py` y `app/auth/service.py` al `UnitOfWork`.
+   - Adaptar los scripts CLI operativos (`scripts/sync_siger.py`, `scripts/process_asset_deletions.py`, `scripts/archive_audit.py`) que usan repositorios para que envuelvan su ejecución en `UnitOfWork` explícito (ya que los repositorios ya no harán `commit()` solos).
    - **Cuidado crítico**: en `app/auth/service.py`, asegurar que el incremento de `failed_login_attempts` / `locked_until` en un login fallido **SÍ persista** aunque luego se lance `UnauthorizedException` (transacción explícita dedicada para el contador de lockout).
-4. **Aislar `AuditMiddleware` (`app/core/audit/middleware.py`)**:
-   - Asegurar que registre el access log usando su propia sesión corta independiente para no interferir con la transacción del request ni perder logs cuando el endpoint retorna `4xx`/`5xx`.
+4. **Verificar `AuditMiddleware` (`app/core/audit/middleware.py`)**:
+   - Ya abre su propia sesión independiente; asegurar limpieza de `set_audit_context(...)` en `finally` al finalizar el request.
 
 ### Restricciones
 - NO implementes aún hooks `do_orm_execute` ni políticas PostgreSQL RLS (eso es Etapa 2).

@@ -27,8 +27,12 @@ Trabaja en `/opt/uyuni/uyuni-backend-py` implementando ÚNICAMENTE la **Etapa 3*
 5. **Logout (`POST /api/auth/logout`, `POST /api/auth/logout-all`)**.
 6. **Invitaciones Single-Use Atómicas (`POST /api/tenancy/invitations`, `POST /api/auth/accept-invitation`)**:
    - Guardar solo `token_hash` (SHA-256) y consumir la invitación atómicamente (`UPDATE ... WHERE accepted_at IS NULL AND expires_at > now() RETURNING ...` + comparación constant-time si aplica) para usuario nuevo o existente.
-7. **Configuración MFA futura**: declarar `APP_ENCRYPTION_KEY: str | None = None` en `app/core/config.py` (`Settings`) y `.env.example` (separada de `SECRET_KEY`) para futuro cifrado de secretos TOTP (`mfa_secret_encrypted`).
-8. **Tests completos**: preservación de `tenant_id` en `/refresh`, concurrencia en `/refresh`, detección de reuso, lockout persistente, usuario desactivado bloqueado, invitación single-use.
+7. **Configuración MFA, Rotación JWT sin fricción y Refactor SRP**:
+   - Declarar `APP_ENCRYPTION_KEY: str | None = None`, `SECRET_KEY_PREVIOUS: str | None = None` y `TOKEN_EPOCH: int = 1` en `app/core/config.py` (`Settings`) y `.env.example`.
+   - En `decode_token` / validación JWT: aceptar firma con `SECRET_KEY` o `SECRET_KEY_PREVIOUS` (para rotación sin downtime) y validar `token_epoch`.
+   - Separar `AuthService` (`app/auth/service.py`, 507 líneas) siguiendo SRP en `SessionService` (login/lockout/refresh/logout/switch-tenant), `UserProfileService` (perfil/avatar/password) e `InvitationService`, sin romper contratos HTTP.
+   - Actualizar `AuditMiddleware` (`app/core/audit/middleware.py`) para leer `sub` como `user_id` UUID y extraer `tenant_id` del JWT.
+8. **Tests completos**: preservación de `tenant_id` en `/refresh`, concurrencia en `/refresh`, detección de reuso, lockout persistente, usuario desactivado bloqueado, invitación single-use, rotación con `SECRET_KEY_PREVIOUS` y rechazo por `TOKEN_EPOCH`.
 
 ### Restricciones
 - NO implementes aún `PlanGuard` ni CRUD completo de roles custom (Etapa 4).

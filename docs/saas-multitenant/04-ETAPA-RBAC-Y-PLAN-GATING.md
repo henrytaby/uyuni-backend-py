@@ -28,7 +28,9 @@
 ### 2.2 Flujo de `PermissionChecker` (`app/auth/permissions.py`)
 1. Si `user.is_platform_admin` (soporte): acceso auditado obligatoriamente en `audit_log` (con protección configurable contra `DELETE` destructivos de negocio).
 2. Si `tenant_user.is_owner`: tiene permisos administrativos del tenant, **siempre acotados por `PlanGuard`** (un owner en Plan Free no accede a módulos Pro).
+   - **Separación `is_owner` vs rol `Admin` del tenant**: acciones de facturación, cambio de plan, exportación masiva y solicitud de offboarding quedan reservadas exclusivamente a `is_owner` (no delegables a un rol `Admin` ordinario).
 3. Para el resto de miembros:
+   - Actualizar `get_user_with_permissions` (`app/auth/utils.py`, que ya usa `selectinload` evitando N+1) para cargar eficientemente `tenant_user -> tenant_user_roles -> role -> role_modules -> module` sin introducir N+1.
    - Resolver permisos efectivos sobre el `tenant_id` del JWT uniendo todos los roles activos asignados al `tenant_user` (`scope_all = True` gana sobre `False`).
    - Si viene `X-Active-Role`: validar que exista entre los roles activos de **ese `tenant_user` en ese tenant** y usar **únicamente la intersección** (solo ese rol, nunca otros ni permisos del Plan). Si no lo posee → `403`.
    - Establecer `scope_all_cv` en `TenantContext` para que `BaseRepository` y `do_orm_execute` filtren `created_by_id == user.id` cuando `scope_all == False` en `GET` (lista y detalle), `PATCH` y `DELETE`.
@@ -44,9 +46,10 @@
 | **`MOROSO`** | ✅ Permitido (`X-Subscription-Warning: PAST_DUE`) | ⚠️ Configurable: gracia de N días o solo lectura tras vencimiento | ✅ Permitido |
 | **`SUSPENDIDO`** | ❌ `402/403` (`SUBSCRIPTION_SUSPENDED`) | ❌ `402/403` (`SUBSCRIPTION_SUSPENDED`) | ✅ Permitido |
 
-### 3.2 Gating de Módulos (`Plan.module_access`)
+### 3.2 Gating de Módulos (`Plan.module_access`) y Política de Downgrade
 `Depends(require_plan_module("assistant_ai"))` / `require_plan_module("rounds")`:
 - Si `module_access.get(key)` es `False` → `403` con código `PLAN_MODULE_NOT_INCLUDED` (aplica incluso a `is_owner`).
+- **Política explícita de Downgrade**: al bajar de plan (ej. Pro → Free), **nunca borrar datos históricos**; aplicar **soft-block + solo lectura** sobre recursos que excedan los nuevos límites (`max_products`, `max_users`, módulos desactivados) hasta que el cliente archive excedentes o vuelva a subir de plan.
 
 ### 3.3 `QuotaService` Atómico (`pg_advisory_xact_lock`)
 Dentro de la misma transacción UnitOfWork que inserta el registro:

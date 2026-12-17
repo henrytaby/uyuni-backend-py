@@ -10,17 +10,20 @@
 
 1. [`BaseRepository`](../../../app/core/repository.py#L181-L218): `create`, `update`, `delete` tienen `commit: bool = True` y hacen `self.session.commit()`.
 2. [`app/core/transactions.py`](../../../app/core/transactions.py): define `atomic(session, conflict_detail)` que hace `session.commit()`, compitiendo con los repositorios (violación de SRP).
-3. Llamadas directas dispersas a `session.commit()` en servicios (`app/auth/service.py`, `commerce/batches/service.py`, `commerce/products/service.py`, `commerce/product_masters/service.py`, `commerce/rounds/service.py`) y en [`AuditMiddleware`](../../../app/core/audit/middleware.py#L103).
+3. Llamadas directas dispersas a `session.commit()` en servicios (`app/auth/service.py`, `commerce/batches/service.py`, `commerce/products/service.py`, `commerce/product_masters/service.py`, `commerce/rounds/service.py`). *(Nota: [`AuditMiddleware`](../../../app/core/audit/middleware.py#L88) ya abre su propia sesión independiente, aunque conviene asegurar limpieza de sus `ContextVar` en `finally`).*
 
 ---
 
 ## 2. Diseño del `UnitOfWork` (Frontera Transaccional Única)
 
-### 2.1 Ciclo de Vida por Request (`get_session` / `UnitOfWork`)
+### 2.1 Clase `UnitOfWork` (`app/core/uow.py` + `IUnitOfWork` Protocol)
+Formalizar `UnitOfWork` como abstracción explícita (en lugar de commits ad-hoc):
+- `IUnitOfWork(Protocol)` en `app/core/uow.py` con `__enter__`, `__exit__`, `commit()`, `rollback()`, `begin_nested()`.
+- Dependency `get_uow()` / `get_session()` por request HTTP:
 ```text
 Request HTTP entra
-  └─▶ Dependency get_session() / UnitOfWork
-        ├─ Inicia transacción (en Postgres: hook after_begin aplica SET LOCAL)
+  └─▶ Dependency get_uow() / get_session()
+        ├─ Inicia transacción (en Postgres en Etapa 2: hook after_begin aplica SET LOCAL)
         ├─ Router / Service ejecuta N operaciones de Repository (solo flush(), NO commit())
         ├─ Si todo termina sin excepción → 1 único session.commit() al salir
         └─ Si ocurre cualquier excepción → session.rollback() completo
@@ -34,11 +37,11 @@ Request HTTP entra
    - La frontera de `commit()` pertenece exclusivamente al **Use Case / UnitOfWork** (o al dependency `get_session` / `get_uow` en FastAPI).
    - Para transacciones anidadas opcionales dentro de un caso de uso (por ejemplo capturar un `IntegrityError` y recuperarse sin abortar todo el request), usar `session.begin_nested()` (**SAVEPOINT**) — un `SAVEPOINT` **NO** borra `SET LOCAL` en PostgreSQL!
 3. **Caso especial `AuditMiddleware` (`app/core/audit/middleware.py`)**:
-   - `AuditMiddleware` registra el `AccessLog` **después** de que termina la respuesta (`call_next`).
-   - Debe usar su propia sesión corta independiente (en un bloque `with Session(engine) as audit_session:`), nunca reutilizando ni haciendo `commit()` sobre la sesión de negocio del request (y aun así, el hook `after_begin` que se añadirá en Etapa 2 garantiza `SET LOCAL` en toda transacción).
-4. **Migración progresiva limpia de los `session.commit()` existentes**:
-   - Auditar y migrar todos los `self.session.commit()` en `app/auth/service.py` y `app/modules/commerce/*/service.py` para usar `flush()` + commit único del `UnitOfWork` (o `SAVEPOINT` donde un servicio capture errores parciales intencionalmente, ej. conteo de lockout en login que sí debe persistir aunque luego se lance `UnauthorizedException`!).
-   - ⚠️ **Caso especial Lockout en Login**: Si un login falla y se lanza `UnauthorizedException`, un rollback automático del `UnitOfWork` revertiría `failed_login_attempts += 1`. Por eso `LockoutService` debe persistir ese incremento en una transacción explícita dedicada o antes de retornar el error controlado.
+   - Ya abre su propia sesión independiente (`with Session(request.app.state.engine) as session:`); verificar únicamente que `set_audit_context(...)` se limpie en un `finally` al finalizar la petición.
+4. **Migración de `session.commit()` en servicios y scripts CLI**:
+   - Auditar y migrar todos los `self.session.commit()` en `app/auth/service.py` y `app/modules/commerce/*/service.py` para usar `flush()` + commit único del `UnitOfWork` (o `SAVEPOINT` donde un servicio capture errores parciales intencionalmente).
+   - Revisar también los scripts CLI que usan SQLModel directo (`scripts/sync_siger.py`, `scripts/process_asset_deletions.py`, `scripts/archive_audit.py`) para que trabajen dentro de un bloque `UnitOfWork` explícito (ya que `BaseRepository` dejará de hacer `commit()` por defecto).
+   - ⚠️ **Caso especial Lockout en Login**: Si un login falla y se lanza `UnauthorizedException`, un rollback automático del `UnitOfWork` revertiría `failed_login_attempts += 1`. Por eso ese incremento debe persistir en una transacción explícita dedicada antes de lanzar el `401`.
 
 ---
 

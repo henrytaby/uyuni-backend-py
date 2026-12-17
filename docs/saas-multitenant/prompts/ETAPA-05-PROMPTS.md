@@ -14,7 +14,7 @@ Trabaja en `/opt/uyuni/uyuni-backend-py` implementando ÚNICAMENTE la **Etapa 5*
 ### Alcance exacto de esta Etapa 5
 1. **`commerce/sales` — Folio con Lock explícito + Idempotency-Key (Fix B5)**:
    - Actualizar `SaleNumberSequence` a PK compuesta `(tenant_id, name)` usando `SELECT ... FOR UPDATE` (o `pg_advisory_xact_lock`) dentro del UnitOfWork para garantizar correlativos únicos por tenant sin carreras (conservando `last_value` del Tenant #1).
-   - Crear modelo y migración Alembic (con RLS + `FORCE RLS`) para `idempotency_record` (`tenant_id`, `user_id`, `method`, `path`, `idempotency_key`, `request_hash`, `status`, `response_status`, `response_body`, `expires_at`).
+   - Declarar `IDEMPOTENCY_RECORD_TTL_HOURS: int = 24` en `app/core/config.py` y `.env.example`, crear modelo y migración Alembic (con RLS + `FORCE RLS`) para `idempotency_record` (`tenant_id`, `user_id`, `method`, `path`, `idempotency_key`, `request_hash`, `status`, `response_status`, `response_body`, `expires_at`).
    - Implementar dependency de idempotencia en `POST /commerce/sales` (y mutaciones críticas) usando reserva atómica por `UNIQUE` + `begin_nested()` (SAVEPOINT) capturando `IntegrityError` (no `SELECT FOR UPDATE` sobre fila inexistente): `409` si existe `IN_PROGRESS`, `422` si cambia `request_hash`, y replay exacto si ya está `COMPLETED`.
 2. **Helper DRY `assert_same_tenant` (`app/core/tenancy/validators.py`)**:
    - Helper reutilizable para validar FKs relacionadas (`batch_id`, `category_id`, `channel_id`, `storage_location_id`, `round_id`, `product_master_id`) dentro del tenant activo devolviendo `404/400` limpio.
@@ -22,13 +22,13 @@ Trabaja en `/opt/uyuni/uyuni-backend-py` implementando ÚNICAMENTE la **Etapa 5*
 3. **Catálogo Público por `tenant_slug`**:
    - Endpoints solo lectura `/api/public/{tenant_slug}/catalog` resolviendo `tenant_id` exclusivamente desde `tenant_slug` activo, filtrando `is_public=True` e `is_active=True` y excluyendo campos sensibles (`cost_price`, `minimum_price`).
 4. **Copiloto IA (`commerce/assistant`), `core/media`, `core/catalogs` y `tasks`**:
-   - Aislar pool de 35 candidatos al `tenant_id` activo + `require_plan_module("assistant_ai")` + `QuotaService.check_ai_quota`.
+   - Aislar pool de 35 candidatos al `tenant_id` activo + `require_plan_module("assistant_ai")` + `QuotaService.check_ai_quota` + cooldown ligero por proveedor IA cuando falle consecutivamente.
    - En `core/media`: ruta Cloudinary `uyuni/{tenant_id}/...`, guardar tamaño en bytes, `QuotaService.check_storage_quota` y `tenant_id` en `pending_asset_deletion`.
    - Verificar `catalogs` (`/api/catalogs/bulk`) y `tasks` (`tenant_id` + `scope_all`).
    - En `scripts/sync_siger.py` (si sigue vigente), exigir `--tenant-slug`/`--tenant-id`; eliminar o archivar `scripts/sync_sheets_novabox.py` y referencias residuales para que nadie lo ejecute sin `TenantContext`.
 5. **Clean Architecture & Outbox Transaccional**:
    - Extraer cálculos puros (tri-precio, punto de equilibrio) fuera de servicios/ORM para unit testing rápido.
-   - Definir `typing.Protocol` para puertos externos (IA, storage, mailer) y usar **Outbox Transaccional** en la misma transacción UnitOfWork para side-effects externos (no Event Bus con commits implícitos).
+   - Definir `typing.Protocol` para puertos externos (IA, storage, mailer) y usar **Outbox Transaccional** con eventos **Pydantic tipados** (`event_type`) en la misma transacción UnitOfWork para side-effects externos.
 
 ### Validación obligatoria al terminar
 - `venv/bin/pytest tests/ -q --tb=short --disable-warnings`

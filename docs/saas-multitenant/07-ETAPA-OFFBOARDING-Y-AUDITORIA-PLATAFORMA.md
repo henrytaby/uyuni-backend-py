@@ -12,8 +12,8 @@ Los superadministradores de la plataforma (`is_platform_admin = True`) pueden op
    - CRUD de `Plan` y gestión de `Tenant` (alta de emprendimiento, cambio de plan, actualización de `payment_state`: `ACTIVO | MOROSO | SUSPENDIDO`).
    - Consulta de métricas agregadas por tenant (usuarios activos vs `max_users`, SKUs vs `max_products`, consumo MB vs `storage_limit_mb`, consultas IA del mes).
    - Consulta de `audit_log` filtrable por `tenant_id`.
-2. **Auditoría obligatoria de soporte cross-tenant**:
-   - Toda petición donde un `platform_admin` opere en contexto de un tenant (`support_tenant_id` o bypass RLS) **debe** registrar un evento explícito en `audit_log` (`action = PLATFORM_SUPPORT_ACCESS` / mutación) con `actor_id`, `tenant_id`, `reason` (header opcional `X-Support-Reason`) e IP.
+2. **Auditoría y gobierno de soporte cross-tenant**:
+   - Toda petición donde un `platform_admin` opere en contexto de un tenant (`support_tenant_id` o bypass RLS) **debe** exigir motivo explícito (`X-Support-Reason` obligatorio en mutaciones/soporte) y registrar evento inmutable en `audit_log` (`action = PLATFORM_SUPPORT_ACCESS`) con `actor_id`, `tenant_id`, `reason` e IP, usando sesión acotada en tiempo.
    - Bloqueo por defecto de `DELETE` destructivos de negocio por parte de un `platform_admin` (solo lectura/soporte, o endpoints explícitos de offboarding).
 
 ---
@@ -21,7 +21,7 @@ Los superadministradores de la plataforma (`is_platform_admin = True`) pueden op
 ## 2. Exportación de Datos del Tenant (Portabilidad / Cumplimiento)
 
 - Endpoint `POST /api/v1/tenancy/export` (solo `is_owner` del tenant o `is_platform_admin`):
-  - Encola un job asíncrono en `ARQ`/`Taskiq` (Etapa 6) que genera un paquete JSON/CSV comprimido (`.zip`) con los datos del **tenant actual exclusivamente** (productos, fichas maestras, lotes, rondas, ventas, categorías, tareas).
+  - Encola un job asíncrono en `ARQ` (Etapa 6) que genera un paquete JSON/CSV comprimido (`.zip`) con los datos del **tenant actual exclusivamente** (productos, fichas maestras, lotes, rondas, ventas, categorías, tareas).
   - Sube el paquete temporalmente a storage privado (o descarga firmada con expiración corta, ej. 24h) y notifica por email al dueño.
   - Garantiza por RLS que ningún dato de otro tenant pueda incluirse en la exportación.
 
@@ -38,8 +38,8 @@ Cuando un emprendimiento cancela su cuenta:
    - Proceso administrativo/worker explícito (`purge_expired_tenants`) que:
      1. Verifica `purge_scheduled_at <= now()` y ausencia de retención legal.
      2. Elimina objetos físicos en Cloudinary/storage bajo `uyuni/{tenant_id}/...`.
-     3. Ejecuta borrado ordenado respetando FKs (o anonimiza registros fiscales si por ley deben conservarse) **preservando la traza mínima de auditoría de plataforma**.
-     4. Nunca se ejecuta automáticamente desde un `DELETE` HTTP inmediato del usuario.
+     3. Ejecuta borrado ordenado respetando FKs; para registros de ventas/comprobantes con obligación tributaria vigente, **anonimiza la PII** (reemplazar datos identificables por hash conservando montos/fechas e ID técnico) **preservando la traza mínima de auditoría de plataforma**.
+     4. Emite un registro verificable de purga (`purge_summary` en `audit_log` con conteo 0 por tabla tenant-scoped y lista de prefijos borrados en Cloudinary) y nunca se ejecuta automáticamente desde un `DELETE` HTTP inmediato del usuario.
 
 ---
 
