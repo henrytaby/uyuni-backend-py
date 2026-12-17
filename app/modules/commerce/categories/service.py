@@ -60,7 +60,7 @@ class CategoryService:
             f"No se puede eliminar la categoría '{label}' porque tiene "
             "registros dependientes asociados.",
         ):
-            return self.repository.delete(id, commit=False)
+            return self.repository.delete(id)
 
     def count(self, search: str | None = None) -> int:
         return self.repository.count(search)

@@ -5,11 +5,12 @@ import os
 import sys
 from datetime import datetime, timedelta, timezone
 
-from sqlmodel import Session, select
+from sqlmodel import select
 
 # Ensure we can import app modules
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from app.core.uow import UnitOfWork
 from app.models.audit import AuditLog
 from app.util.datetime import get_current_time
 
@@ -32,7 +33,8 @@ def archive_audit_logs(
     cutoff_date = get_current_time() - timedelta(days=days_retention)
     print(f"Archiving logs older than {cutoff_date}...")
 
-    with Session(engine) as session:
+    with UnitOfWork(engine) as uow:
+        session = uow.session
         # 1. Select old logs
         # Note: In production with millions of rows, use pagination or LIMIT
         statement = select(AuditLog).where(AuditLog.timestamp < cutoff_date)
@@ -65,7 +67,7 @@ def archive_audit_logs(
         for log in logs_to_archive:
             session.delete(log)
 
-        session.commit()
+        # El commit lo realiza UnitOfWork.__exit__ al salir sin excepción.
         print("Deleted archived logs from database.")
 
 

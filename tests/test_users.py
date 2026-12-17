@@ -293,6 +293,7 @@ def test_create_user_rolls_back_on_commit_failure(session: Session):
     from app.core.exceptions import BadRequestException
     from app.core.manifests import global_manifest_registry
     from app.models.user import User
+    from app.modules.core.users.repository import UserRepository
     from app.modules.core.users.service import UserService
 
     global_manifest_registry.sync(session)
@@ -300,8 +301,8 @@ def test_create_user_rolls_back_on_commit_failure(session: Session):
     user = User(username="rollback_create", email="rollback_create@example.com")
 
     with patch.object(
-        session,
-        "commit",
+        UserRepository,
+        "create",
         side_effect=IntegrityError("stmt", {}, Exception("boom")),
     ):
         with pytest.raises(BadRequestException):
@@ -322,6 +323,7 @@ def test_update_user_rolls_back_fields_and_roles_on_commit_failure(session: Sess
     from app.core.manifests import global_manifest_registry
     from app.models.role import Role
     from app.models.user import User, UserRole
+    from app.modules.core.users.repository import UserRepository
     from app.modules.core.users.service import UserService
 
     global_manifest_registry.sync(session)
@@ -344,8 +346,8 @@ def test_update_user_rolls_back_fields_and_roles_on_commit_failure(session: Sess
 
     service = UserService(session)
     with patch.object(
-        session,
-        "commit",
+        UserRepository,
+        "update",
         side_effect=IntegrityError("stmt", {}, Exception("boom")),
     ):
         with pytest.raises(BadRequestException):

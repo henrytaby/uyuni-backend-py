@@ -22,10 +22,23 @@ _ENQUEUED_TRACKING_KEY = "_enqueued_asset_public_ids"
 
 
 class AssetDeletionService:
-    """Gestiona el borrado de assets de Cloudinary con reintentos."""
+    """Gestiona el borrado de assets de Cloudinary con reintentos.
 
-    def __init__(self, session: Session):
+    ``commit_per_row`` distingue dos modos:
+
+    - ``False`` (por defecto): la instancia opera sobre la ``Session`` de un
+      request HTTP gestionada por el ``UnitOfWork``. Nunca debe hacer
+      ``commit()``/``rollback()`` porque rompería la transacción única del
+      request (y en PostgreSQL borraría ``SET LOCAL app.tenant_id``). Aquí solo
+      se hace ``flush()``.
+    - ``True``: la instancia opera sobre una sesión **dedicada** (BackgroundTasks
+      o CLI) donde el commit por fila es intencional para liberar locks y hacer
+      durable el progreso del drenaje.
+    """
+
+    def __init__(self, session: Session, *, commit_per_row: bool = False):
         self.session = session
+        self.commit_per_row = commit_per_row
 
     @staticmethod
     def reset_enqueued_tracking(session: Session) -> None:
@@ -141,14 +154,22 @@ class AssetDeletionService:
         return False, self.session.get(PendingAssetDeletion, row_id)
 
     def discard_row(self, row_id: UUID) -> None:
-        """Descarta manualmente una fila de la cola sin invocar a Cloudinary."""
+        """Descarta manualmente una fila de la cola sin invocar a Cloudinary.
+
+        No hace ``commit()`` sobre la sesión del request: el ``UnitOfWork`` es
+        el único dueño de la transacción. Solo ``flush()`` (y ``commit`` por
+        fila únicamente si la instancia opera en modo dedicado).
+        """
         row = self.session.get(PendingAssetDeletion, row_id)
         if row is None:
             raise NotFoundException(
                 detail="Registro de eliminación pendiente no encontrado"
             )
         self.session.delete(row)
-        self.session.commit()
+        if self.commit_per_row:
+            self.session.commit()
+        else:
+            self.session.flush()
 
     def summary(self) -> dict[str, int]:
         """Retorna el conteo total, recuperables pendientes y abandonadas."""
@@ -173,36 +194,37 @@ class AssetDeletionService:
         }
 
     def _try_delete_row(self, row_id: UUID, public_id: str, attempts: int) -> bool:
+        if self.commit_per_row:
+            return self._try_delete_row_committed(row_id, public_id, attempts)
+        return self._try_delete_row_transactional(row_id, public_id, attempts)
+
+    def _try_delete_row_transactional(
+        self, row_id: UUID, public_id: str, attempts: int
+    ) -> bool:
+        """Modo request: solo ``flush()``; la transacción pertenece a la UoW.
+
+        Un fallo de red de Cloudinary se registra como intento fallido (sin
+        abortar el request). Un fallo de base de datos se propaga para que el
+        ``UnitOfWork`` haga rollback atómico de todo el request.
+        """
+        deleted = self._delete_cloudinary(public_id)
+        outcome = self._apply_delete_outcome(
+            row_id, public_id, attempts, deleted=deleted
+        )
+        self.session.flush()
+        return outcome
+
+    def _try_delete_row_committed(
+        self, row_id: UUID, public_id: str, attempts: int
+    ) -> bool:
+        """Modo dedicado (worker/CLI): commit por fila para liberar locks."""
         try:
-            if cloudinary_service.delete_image(public_id):
-                row = self.session.get(PendingAssetDeletion, row_id)
-                if row is not None:
-                    self.session.delete(row)
-                self.session.commit()
-                return True
-
-            row = self.session.get(PendingAssetDeletion, row_id)
-            if row is None:
-                self.session.commit()
-                return False
-
-            row.attempts = attempts + 1
-            row.last_error = "Cloudinary no confirmó la eliminación"
-            self.session.add(row)
-            if row.attempts >= MAX_ATTEMPTS:
-                logger.error(
-                    "asset_deletion_abandoned",
-                    public_id=public_id,
-                    attempts=row.attempts,
-                )
-            else:
-                logger.warning(
-                    "asset_deletion_pending",
-                    public_id=public_id,
-                    attempts=row.attempts,
-                )
+            deleted = cloudinary_service.delete_image(public_id)
+            outcome = self._apply_delete_outcome(
+                row_id, public_id, attempts, deleted=deleted
+            )
             self.session.commit()
-            return False
+            return outcome
         except Exception as exc:
             self.session.rollback()
             logger.error(
@@ -211,6 +233,56 @@ class AssetDeletionService:
                 error=str(exc),
             )
             return False
+
+    def _delete_cloudinary(self, public_id: str) -> bool:
+        """Invoca Cloudinary tratando un fallo de red como "no confirmado"."""
+        try:
+            return bool(cloudinary_service.delete_image(public_id))
+        except Exception as exc:
+            logger.error(
+                "asset_deletion_row_failed",
+                public_id=public_id,
+                error=str(exc),
+            )
+            return False
+
+    def _apply_delete_outcome(
+        self, row_id: UUID, public_id: str, attempts: int, *, deleted: bool
+    ) -> bool:
+        """Aplica la regla de negocio de una fila procesada.
+
+        - ``deleted=True``: elimina la fila de la cola (pendiente confirmado).
+        - ``deleted=False``: incrementa ``attempts``, guarda ``last_error`` y
+          alerta si la fila quedó abandonada.
+        """
+        row = self.session.get(PendingAssetDeletion, row_id)
+        if row is None:
+            return False
+
+        if deleted:
+            self.session.delete(row)
+            return True
+
+        row.attempts = attempts + 1
+        row.last_error = "Cloudinary no confirmó la eliminación"
+        self.session.add(row)
+        self._log_row_failure(public_id, row.attempts)
+        return False
+
+    @staticmethod
+    def _log_row_failure(public_id: str, attempts: int) -> None:
+        if attempts >= MAX_ATTEMPTS:
+            logger.error(
+                "asset_deletion_abandoned",
+                public_id=public_id,
+                attempts=attempts,
+            )
+        else:
+            logger.warning(
+                "asset_deletion_pending",
+                public_id=public_id,
+                attempts=attempts,
+            )
 
     def _log_abandoned_total(self) -> None:
         """Alerta si quedan assets abandonados que requieren revisión manual."""
@@ -236,7 +308,9 @@ def process_pending_asset_deletions(
         return 0
     try:
         with Session(target_engine) as session:
-            deleted = AssetDeletionService(session).process_pending(
+            deleted = AssetDeletionService(
+                session, commit_per_row=True
+            ).process_pending(
                 limit=effective_limit,
                 public_ids=public_ids,
             )

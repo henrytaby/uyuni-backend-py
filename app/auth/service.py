@@ -10,7 +10,7 @@ from sqlmodel import select
 from app.auth import schemas, utils
 from app.auth.schemas import ModuleGroupMenu, ModuleMenu, RoleInfo, UserModulePermission
 from app.core.config import settings
-from app.core.db import SessionDep
+from app.core.db import SessionDep, open_dedicated_session
 from app.core.exceptions import (
     BadRequestException,
     ForbiddenException,
@@ -43,7 +43,7 @@ class AuthService:
         user_data_dict["password_hash"] = hashed_password
         new_user = User(**user_data_dict)
         self.session.add(new_user)
-        self.session.commit()
+        self.session.flush()
         self.session.refresh(new_user)
         return new_user
 
@@ -119,6 +119,21 @@ class AuthService:
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    @staticmethod
+    def _failed_login_log(
+        user_id: uuid.UUID | None,
+        username: str | None,
+        ip: str,
+        user_agent: str,
+    ) -> UserLogLogin:
+        return UserLogLogin(
+            user_id=user_id,
+            username=username,
+            ip_address=ip,
+            host_info=user_agent,
+            is_successful=False,
+        )
+
     def _log_failed_login_attempt(
         self,
         user_id: uuid.UUID | None,
@@ -126,17 +141,16 @@ class AuthService:
         ip: str,
         user_agent: str,
     ) -> None:
-        """Persist a failed login attempt without exposing account state."""
-        self.session.add(
-            UserLogLogin(
-                user_id=user_id,
-                username=username,
-                ip_address=ip,
-                host_info=user_agent,
-                is_successful=False,
-            )
-        )
-        self.session.commit()
+        """Persist a failed login attempt without exposing account state.
+
+        Se confirma en una sesión **dedicada** (no la del request) porque el
+        login fallido termina lanzando ``UnauthorizedException`` y el
+        ``UnitOfWork`` del request haría rollback. Nunca se hace ``commit()``
+        sobre la sesión del request.
+        """
+        with open_dedicated_session(self.session) as dedicated:
+            dedicated.add(self._failed_login_log(user_id, username, ip, user_agent))
+            dedicated.commit()
 
     def _check_account_lockout(self, user: User):
         """Verifies if the user is currently locked out."""
@@ -155,16 +169,26 @@ class AuthService:
             )
 
     def _handle_failed_login(self, user: User, ip: str, user_agent: str):
-        """Increments failure counter, checks limit, logs failure."""
-        user.failed_login_attempts += 1
-
-        if user.failed_login_attempts >= settings.SECURITY_LOGIN_MAX_ATTEMPTS:
-            user.locked_until = get_current_time() + timedelta(
-                minutes=settings.SECURITY_LOCKOUT_MINUTES
+        """Incrementa el contador y registra el intento en una sesión dedicada."""
+        with open_dedicated_session(self.session) as dedicated:
+            db_user = dedicated.get(User, user.id)
+            if db_user is not None:
+                db_user.failed_login_attempts += 1
+                if (
+                    db_user.failed_login_attempts
+                    >= settings.SECURITY_LOGIN_MAX_ATTEMPTS
+                ):
+                    db_user.locked_until = get_current_time() + timedelta(
+                        minutes=settings.SECURITY_LOCKOUT_MINUTES
+                    )
+                dedicated.add(db_user)
+            dedicated.add(
+                self._failed_login_log(user.id, user.username, ip, user_agent)
             )
+            dedicated.commit()
 
-        self.session.add(user)
-        self._log_failed_login_attempt(user.id, user.username, ip, user_agent)
+        if user in self.session:
+            self.session.expire(user, ["failed_login_attempts", "locked_until"])
 
     def _handle_successful_login(
         self, user: User, ip: str, user_agent: str, token: str, expiration: timedelta
@@ -185,7 +209,7 @@ class AuthService:
             token_expiration=get_current_time() + expiration,
         )
         self.session.add(log)
-        self.session.commit()
+        self.session.flush()
 
     def _create_tokens(self, user: User):
         access_token_expires = timedelta(minutes=utils.ACCESS_TOKEN_EXPIRE_MINUTES)
@@ -234,7 +258,7 @@ class AuthService:
         # Revoke the old refresh token (Rotate)
         new_revoked_token = UserRevokedToken(token=refresh_token, user_id=user.id)
         self.session.add(new_revoked_token)
-        self.session.commit()
+        self.session.flush()
 
         access_token, new_refresh_token, _ = self._create_tokens(user)
 
@@ -324,7 +348,7 @@ class AuthService:
                 revoked_rf = UserRevokedToken(token=refresh_token, user_id=user_uuid)
                 self.session.add(revoked_rf)
 
-        self.session.commit()
+        self.session.flush()
 
     def get_user_roles(self, user: User) -> list[RoleInfo]:
         if user.is_superuser:
@@ -474,7 +498,7 @@ class AuthService:
             setattr(current_user, key, value)
         current_user.updated_at = get_current_time()
         self.session.add(current_user)
-        self.session.commit()
+        self.session.flush()
         self.session.refresh(current_user)
         return current_user
 
@@ -484,7 +508,7 @@ class AuthService:
             current_user.avatar_url = None
             current_user.updated_at = get_current_time()
             self.session.add(current_user)
-            self.session.commit()
+            self.session.flush()
             self.session.refresh(current_user)
         return current_user
 
@@ -502,6 +526,6 @@ class AuthService:
         current_user.password_hash = utils.get_password_hash(data.new_password)
         current_user.updated_at = get_current_time()
         self.session.add(current_user)
-        self.session.commit()
+        self.session.flush()
         self.session.refresh(current_user)
         return {"message": "Contraseña actualizada exitosamente"}

@@ -35,6 +35,14 @@ def set_audit_context(
     audit_user_agent_cv.set(user_agent)
 
 
+def clear_audit_context() -> None:
+    """Reset the audit context variables after the request finishes."""
+    audit_user_id_cv.set(None)
+    audit_ip_address_cv.set(None)
+    audit_username_cv.set(None)
+    audit_user_agent_cv.set(None)
+
+
 def get_audit_user_id() -> uuid.UUID | None:
     return audit_user_id_cv.get()
 

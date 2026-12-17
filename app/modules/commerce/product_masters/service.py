@@ -5,9 +5,9 @@ from uuid import UUID
 
 import structlog
 from sqlalchemy import text
-from sqlalchemy.orm.exc import StaleDataError
 from sqlmodel import Session, col, func, or_, select
 
+from app.core.db import open_dedicated_session
 from app.core.exceptions import BadRequestException, NotFoundException
 from app.core.filters import BaseFilterParams
 from app.core.storage.asset_deletion import AssetDeletionService
@@ -111,7 +111,7 @@ class ProductMasterService:
             self.session,
             "No se pudo crear la ficha maestra por un conflicto de datos.",
         ):
-            created = self.repository.create(data, commit=False)
+            created = self.repository.create(data)
 
             # Registrar enlace primario de referencia inicial si vino en creación
             if initial_external_url and initial_external_url.strip():
@@ -271,7 +271,7 @@ class ProductMasterService:
             self.session,
             "No se pudo actualizar la ficha maestra por un conflicto de datos.",
         ):
-            updated = self.repository.update(id, data, commit=False)
+            updated = self.repository.update(id, data)
             if updated and initial_url and initial_url.strip():
                 self._sync_legacy_external_link(
                     id,
@@ -305,7 +305,6 @@ class ProductMasterService:
                 url=clean_url,
                 link_type=link_type,
                 is_primary=True,
-                commit=False,
             )
             return
 
@@ -348,7 +347,7 @@ class ProductMasterService:
             f"No se puede eliminar la ficha maestra '{master_label}' porque "
             "tiene registros dependientes asociados.",
         ):
-            deleted = self.repository.delete(id, commit=False)
+            deleted = self.repository.delete(id)
             if deleted:
                 AssetDeletionService(self.session).enqueue(
                     public_ids, reason="product_master_deleted"
@@ -571,16 +570,20 @@ class ProductMasterService:
     def _discard_uploaded_assets(self, public_ids: list[str]) -> None:
         """Encola y confirma el borrado de assets subidos sin registro en BD.
 
-        Debe confirmarse: el `atomic` que falló ya revirtió la sesión y
-        `get_session` no hace commit al cerrar, así que sin este commit las
-        filas del outbox se perderían y los assets quedarían huérfanos.
+        Se ejecuta en una sesión **dedicada** (no la del request): el ``atomic``
+        que falló revirtió solo su ``SAVEPOINT`` y el ``UnitOfWork`` del request
+        hará rollback al propagar la excepción. Commitear la sesión del request
+        cerraría la transacción única (y en PostgreSQL borraría
+        ``SET LOCAL app.tenant_id``); sin este commit dedicado, las filas del
+        outbox se perderían y los assets quedarían huérfanos en Cloudinary.
         """
         if not public_ids:
             return
-        AssetDeletionService(self.session).enqueue(
-            public_ids, reason="product_master_image_orphan"
-        )
-        self.session.commit()
+        with open_dedicated_session(self.session) as dedicated:
+            AssetDeletionService(dedicated).enqueue(
+                public_ids, reason="product_master_image_orphan"
+            )
+            dedicated.commit()
 
     def set_cover_image(self, master_id: UUID, image_id: UUID) -> ProductImage:
         master = self.get_by_id(master_id)
@@ -675,55 +678,14 @@ class ProductMasterService:
             self.session.add(master)
 
         try:
-            self.session.commit()
-        except StaleDataError:
-            self.session.rollback()
-            self._sync_cover_after_delete(master_id)
-            if public_id:
-                AssetDeletionService(self.session).enqueue(
-                    [public_id], reason="product_master_image_deleted"
-                )
-                self.session.commit()
+            self.session.flush()
+        except Exception:
+            logger.exception(
+                "product_master_delete_image_failed", image_id=str(image_id)
+            )
+            raise
 
         return True
-
-    def _sync_cover_after_delete(self, master_id: UUID) -> None:
-        try:
-            stmt_master = select(ProductMaster).where(ProductMaster.id == master_id)
-            if self.session.bind and self.session.bind.dialect.name == "postgresql":
-                stmt_master = stmt_master.with_for_update()
-            master = self.session.exec(stmt_master).first()
-            if not master:
-                return
-            cover = self.session.exec(
-                select(ProductImage).where(
-                    ProductImage.product_master_id == master_id,
-                    ProductImage.image_type == "CATALOG",
-                    ProductImage.is_cover == True,  # noqa: E712
-                )
-            ).first()
-            if not cover:
-                next_img = self.session.exec(
-                    select(ProductImage)
-                    .where(
-                        ProductImage.product_master_id == master_id,
-                        ProductImage.image_type == "CATALOG",
-                    )
-                    .order_by(
-                        col(ProductImage.sort_order).asc(),
-                        col(ProductImage.created_at).asc(),
-                    )
-                ).first()
-                if next_img:
-                    next_img.is_cover = True
-                    master.cover_image_url = next_img.url
-                    self.session.add(next_img)
-                else:
-                    master.cover_image_url = None
-                self.session.add(master)
-            self.session.commit()
-        except Exception:
-            self.session.rollback()
 
     def delete_images_bulk(self, master_id: UUID, image_ids: list[UUID]) -> int:
         stmt_master = select(ProductMaster).where(ProductMaster.id == master_id)
@@ -782,7 +744,7 @@ class ProductMasterService:
                 master.cover_image_url = None
             self.session.add(master)
 
-        self.session.commit()
+        self.session.flush()
         return deleted_count
 
     def reorder_images(
@@ -962,8 +924,6 @@ class ProductMasterService:
         label: str | None = None,
         is_primary: bool = False,
         is_public: bool = True,
-        *,
-        commit: bool = True,
     ) -> ProductMasterExternalLink:
         master = self.get_by_id(master_id)
         if not master:
@@ -1016,11 +976,8 @@ class ProductMasterService:
             master.has_video = True
             self.session.add(master)
 
-        if commit:
-            self.session.commit()
-            self.session.refresh(new_link)
-        else:
-            self.session.flush()
+        self.session.flush()
+        self.session.refresh(new_link)
         return new_link
 
     def _sync_link_flags(self, master: ProductMaster) -> None:
@@ -1094,7 +1051,7 @@ class ProductMasterService:
             updated = self.set_primary_external_link(master_id, link_id)
             if prev_type != updated.link_type:
                 self._sync_link_flags(master)
-                self.session.commit()
+                self.session.flush()
                 self.session.refresh(updated)
             return updated
 
@@ -1102,7 +1059,7 @@ class ProductMasterService:
         self.session.flush()
         if prev_type != link.link_type:
             self._sync_link_flags(master)
-        self.session.commit()
+        self.session.flush()
         self.session.refresh(link)
         return link
 
@@ -1131,7 +1088,7 @@ class ProductMasterService:
             lnk.is_primary = lnk.id == link_id
             self.session.add(lnk)
 
-        self.session.commit()
+        self.session.flush()
         self.session.refresh(target_link)
         return target_link
 
@@ -1171,7 +1128,7 @@ class ProductMasterService:
         if link_type in ("VIDEO", "MARKETPLACE"):
             self._sync_link_flags(master)
 
-        self.session.commit()
+        self.session.flush()
         return True
 
     def reorder_external_links(
@@ -1187,5 +1144,5 @@ class ProductMasterService:
                 link.sort_order = item.sort_order
                 self.session.add(link)
 
-        self.session.commit()
+        self.session.flush()
         return self.get_external_links(master_id)

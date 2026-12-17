@@ -61,9 +61,9 @@ class InvestmentRoundService:
             self.session,
             "No se pudo actualizar la ronda por un conflicto de datos.",
         ):
-            updated = self.repository.update(id, data, commit=False)
+            updated = self.repository.update(id, data)
             if updated and batches_count > 0:
-                return self.recalculate_round(id, commit=False)
+                return self.recalculate_round(id)
         return updated
 
     def delete(self, id: UUID) -> bool:
@@ -92,7 +92,7 @@ class InvestmentRoundService:
             f"No se puede eliminar la ronda '{round_label}' porque tiene "
             "registros dependientes asociados.",
         ):
-            return self.repository.delete(id, commit=False)
+            return self.repository.delete(id)
 
     def count(
         self,
@@ -128,9 +128,7 @@ class InvestmentRoundService:
         )
         return float(self.session.exec(sales_stmt).one())
 
-    def recalculate_round(
-        self, round_id: UUID, *, commit: bool = True
-    ) -> InvestmentRound | None:
+    def recalculate_round(self, round_id: UUID) -> InvestmentRound | None:
         """
         Recalcula automáticamente el capital invertido y el estado de la ronda
         a partir de sus lotes asociados (commerce_batch) y ventas cobradas.
@@ -188,11 +186,7 @@ class InvestmentRoundService:
             round_obj.status = RoundFinancialStatus.ACTIVE.value
 
         self.session.add(round_obj)
-        if commit:
-            self.session.commit()
-            self.session.refresh(round_obj)
-        else:
-            self.session.flush()
+        self.session.flush()
         return round_obj
 
     def get_round_metrics(self, round_id: UUID) -> dict | None:

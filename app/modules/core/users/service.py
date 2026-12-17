@@ -97,7 +97,7 @@ class UserService:
             self.session,
             "No se pudo crear el usuario por un conflicto de datos.",
         ):
-            created_user = self.repository.create(data, commit=False)
+            created_user = self.repository.create(data)
             for role in validated_roles:
                 self.session.add(
                     UserRole(
@@ -168,7 +168,7 @@ class UserService:
             self.session,
             "No se pudo actualizar el usuario por un conflicto de datos.",
         ):
-            updated_user = self.repository.update(id, data_dict, commit=False)
+            updated_user = self.repository.update(id, data_dict)
             if not updated_user:
                 return None
 
