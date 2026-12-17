@@ -46,7 +46,7 @@ Bienvenido a **Uyuni Backend**, una plataforma transaccional de nivel empresaria
 * **Auditoría Transversal (CDC)**: Captura automática de contexto HTTP mediante Middleware y registro histórico de cambios (Creación, Modificación, Eliminación) a través de Hooks de SQLAlchemy.
 * **Patrón Repositorio Genérico**: Abstracción `BaseRepository[T]` con paginación, ordenamiento dinámico, búsqueda global polimórfica y filtros inyectables seguros (`extra_filters`).
 * **Catálogos Dinámicos Masivos**: Protocolo `CatalogProvider` de auto-registro que expone endpoints individuales (`GET /api/catalogs/{name}`) y un optimizador en lote (**`POST /api/catalogs/bulk`**) para alimentar selectboxes del frontend en una única petición HTTP.
-* **Motor Transaccional de Comercio**: Gestión de SKUs y fichas maestras, lotes de importación, punto de equilibrio, ventas atómicas multicanal, control de caja y canastas para transmisiones en vivo.
+* **Motor Transaccional de Comercio**: Gestión de SKUs y fichas maestras, lotes de importación, punto de equilibrio, ventas atómicas multicanal, control de caja y ubicaciones físicas de almacenamiento (`storage_locations`).
 * **Estrategia de Tri-Precio**: Precio publicado (`published_price`), piso mínimo de regateo (`minimum_price`) y precio de referencia de mercado (`official_price`), con overrides por unidad física y validación del piso mínimo en la venta (solo se permite rebasar con autorización explícita).
 * **Copiloto Comercial IA**: Asistente multi-proveedor (Groq, Mistral y Gemini) con fallback automático, sincronizado con inventario y precios reales.
 * **Rondas de Inversión**: Control del capital invertido, costo por lote, retorno y métricas de punto de equilibrio.
@@ -103,7 +103,7 @@ flowchart TB
 
     subgraph DataPersistence["💾 Capa de Persistencia & Auditoría"]
         ORM["SQLModel / SQLAlchemy 2.0 ORM"]
-        DB[("PostgreSQL 16 (21 Tablas Singulares)")]
+        DB[("PostgreSQL 16 (23 Tablas Singulares)")]
         CDC["SQLAlchemy Event Hooks (CDC Audit Logs)"]
     end
 
@@ -166,7 +166,7 @@ Plataforma transaccional para control de inventarios, lotes y facturación de ve
 * **Lotes de Importación (`batches`)**: Control de cajas (Ataúd 1, Ataúd 2, Amazon Next, etc.), costos de flete, seguros e impuestos, cálculo del **punto de equilibrio** y margen neto.
 * **Ventas Atómicas (`sales`)**: Registro seguro de transacciones con correlativo entero (`sale_number`), métodos de pago QR, efectivo, transferencia y cortesía, control de caja (`amount_tendered`, `change_given`), cálculo automático de ganancias y actualización automática del estado del producto según stock (`AVAILABLE`, `SOLD_OUT`, `SCRAPPED`) en la misma transacción.
 * **Rondas de Inversión (`rounds`)**: Seguimiento del capital invertido, costo por lote, retorno y métricas de punto de equilibrio.
-* **Canastas Live (`live_baskets`)**: Agrupación estratégica de productos para transmisiones en vivo.
+* **Ubicaciones Físicas (`storage_locations`)**: Registro de los lugares donde se encuentra el producto (canastas, estantes, vitrinas y depósitos).
 * **Catálogos Comerciales (`categories`, `channels`)**: Taxonomía de productos y canales de venta (Tienda, WhatsApp, etc.).
 * **Copiloto IA (`assistant`)**: `POST /api/commerce/assistant/chat` y `GET /api/commerce/assistant/providers`, con proveedores Groq, Mistral y Gemini y fallback automático.
 * **Catálogo POS y Exposición Pública**: `GET /api/commerce/sales/available-products` alimenta el punto de venta con stock vendible; la visibilidad pública se controla con `is_public` en imágenes y enlaces (`GET /api/commerce/product-masters/{id}/links?only_public=true`). Todos los endpoints de catálogo requieren autenticación.
