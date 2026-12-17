@@ -373,10 +373,6 @@ Ubicados en la carpeta `scripts/` para tareas de mantenimiento y administración
   ```bash
   venv/bin/python scripts/replicate_local_to_neon.py
   ```
-* **Sincronización Google Sheets (NovaBox)**:
-  ```bash
-  venv/bin/python scripts/sync_sheets_novabox.py
-  ```
 * **Migración a Fichas Maestras**:
   ```bash
   venv/bin/python scripts/migrate_to_product_masters.py

@@ -2353,7 +2353,7 @@ def test_investment_round_autogenerate_code_and_field_protection(
         json={
             "name": "Ronda Nombre Actualizado",
             "capital_invested": 99999.0,  # Intento de vulnerar capital
-            "status": "LIQUIDATED",  # Intento de alterar estado (válido, pero protegido)
+            "status": "LIQUIDATED",  # Intento de alterar estado (protegido)
             "observations": "Acuerdo entre socios",
         },
     )
