@@ -13,26 +13,22 @@ Trabaja en `/opt/uyuni/uyuni-backend-py` implementando ÚNICAMENTE la **Etapa 4*
 
 ### Alcance exacto de esta Etapa 4
 1. **RBAC por Tenant (`role`, `role_module`, `tenant_user_role`)**:
-   - Soportar roles de sistema (`is_system = True`, `tenant_id = NULL`, protegidos contra edición/borrado por tenants) y roles personalizados por tenant (`is_system = False`, `tenant_id = X`).
-   - Migrar/evolucionar asignación de roles hacia `tenant_user_role` (vinculado a `tenant_user.id` + `role.id`), garantizando que un usuario pueda tener distintos roles en distintos tenants y que no pueda asignarse un rol de otro tenant.
-   - Asegurar que `role_module` apunte por `role_id` (para permitir que dos tenants creen roles con igual slug sin colisionar) manteniendo `module_slug` global.
+   - Evolucionar `user_role` a `tenant_user_role` (FK `tenant_user_id` + `role_id`, `UNIQUE(tenant_user_id, role_id)`), usando `role_id` ya migrado en Etapa 1.
+   - Proteger roles `is_system=True` (`tenant_id IS NULL`) contra edición/borrado por tenants; permitir roles custom (`tenant_id=X`).
+   - Validar al asignar un rol que pertenezca al sistema o al mismo `tenant_id` del `tenant_user`.
 2. **Refactor de `PermissionChecker` (`app/auth/permissions.py`)**:
-   - Resolver permisos efectivos sobre el `tenant_id` activo del JWT (unión de roles activos; `scope_all = True` gana sobre `False`).
-   - Mantener soporte `X-Active-Role` validado estrictamente dentro de los roles activos de ese `tenant_user`.
-   - Setear `scope_all_cv` en `TenantContext` para que `BaseRepository` / hooks filtren automáticamente `created_by_id == user.id` cuando `scope_all == False`.
-   - `is_platform_admin` solo puede operar en bypass si está habilitado en contexto y siempre auditado en `audit_log`.
+   - Resolver permisos efectivos por `tenant_id` activo (unión de roles activos; `scope_all=True` gana sobre `False`).
+   - **`X-Active-Role` estrictamente como intersección**: verificar que el rol solicitado esté asignado y activo para ese `tenant_user` y restringir permisos únicamente a ese rol (nunca ampliar).
+   - Propagar `scope_all_cv` al `TenantContext` para que `BaseRepository` y `do_orm_execute` filtren por `created_by_id == user.id` cuando `scope_all=False` (en listados, detalle `get_by_id`, `update` y `delete`).
+   - Auditar bypass de `is_platform_admin` en `audit_log`.
 3. **Subscription & Feature Gating (`app/core/tenancy/plan_guard.py`)**:
-   - Dependency `require_plan_module(module_key)` y validación de `Tenant.payment_state`:
-     - `SUSPENDIDO` → rechaza operaciones de negocio (`402`/`403` con código `SUBSCRIPTION_SUSPENDED`).
-     - `MOROSO` → permite lectura (añadiendo header `X-Subscription-Warning: PAST_DUE`) y aplica regla configurable para escrituras.
-     - `ACTIVO` → verifica `plan.module_access.get(module_key) == True`, devolviendo `403` estructurado (`PLAN_MODULE_NOT_INCLUDED`) si no está incluido (incluso si el usuario es `is_owner` o `Admin` del tenant!).
+   - `require_plan_module(module_key)` y verificación de `Tenant.payment_state` (`ACTIVO`, `MOROSO` con header `X-Subscription-Warning: PAST_DUE`, `SUSPENDIDO` → `402/403 SUBSCRIPTION_SUSPENDED`).
+   - El `PlanGuard` acota incluso a `is_owner` (`403 PLAN_MODULE_NOT_INCLUDED`).
 4. **`QuotaService` atómico (`app/core/tenancy/quota_service.py`)**:
-   - En PostgreSQL usar `SELECT pg_advisory_xact_lock(hashtextextended(:tenant_id, 0))` dentro de `atomic()` (con fallback seguro en SQLite para unit tests).
-   - Métodos para `check_user_quota` (al invitar o crear `tenant_user`), `check_product_quota`, `check_storage_quota` y `check_ai_quota`.
-5. **CRUD de Roles del Tenant + Seeds**:
-   - Endpoints para listar roles disponibles (sistema + propios), crear/editar/desactivar roles custom del tenant y asignar/revocar roles a miembros de su mismo tenant.
-6. **Tests**:
-   - Admin en Tenant A vs Lector en Tenant B; bloqueo de edición de roles `is_system=True`; `scope_all=False` filtrando registros propios en `BaseRepository`; bloqueo `403 PLAN_MODULE_NOT_INCLUDED` incluso para `is_owner`; prueba de concurrencia en `QuotaService`.
+   - Dentro de la transacción UnitOfWork, usar `pg_advisory_xact_lock(hashtextextended(:tenant_id, 0))` en PostgreSQL (con fallback seguro en SQLite) para `check_user_quota`, `check_product_quota`, `check_storage_quota` y `check_ai_quota`.
+5. **CRUD de Roles del Tenant + Tests**:
+   - Endpoints para gestionar roles custom y asignaciones del tenant actual.
+   - Tests cubriendo: multi-tenant roles distintos por usuario, inmutabilidad de `is_system=True`, `X-Active-Role` como intersección, `scope_all=False` en `BaseRepository`, `PlanGuard` bloqueando a `is_owner`, y concurrencia en `QuotaService`.
 
 ### Validación obligatoria al terminar
 - `venv/bin/pytest tests/ -q --tb=short --disable-warnings`
@@ -45,7 +41,7 @@ Trabaja en `/opt/uyuni/uyuni-backend-py` implementando ÚNICAMENTE la **Etapa 4*
 ## Prompt 2 — Code Review & Auditoría (Copiar en un Chat B nuevo)
 
 ```text
-Actúa como **Senior Security & Authorization Reviewer** en `/opt/uyuni/uyuni-backend-py`. Audita la implementación de la **Etapa 4** (RBAC por Tenant + Plan Gating) sin modificar archivos aún.
+Actúa como **Senior Security & Authorization Reviewer** en `/opt/uyuni/uyuni-backend-py`. Audita la **Etapa 4** sin modificar archivos aún.
 
 ### Documentos de referencia
 - `AGENTS.md`
@@ -53,15 +49,15 @@ Actúa como **Senior Security & Authorization Reviewer** en `/opt/uyuni/uyuni-ba
 
 ### Checklist estricto de Auditoría (Etapa 4)
 1. **Escalada de Privilegios Cross-Tenant**:
-   - ¿Puede un Admin del Tenant A asignar un rol perteneciente al Tenant B o modificar un rol `is_system=True`?
-   - ¿Si un usuario envía `X-Active-Role: admin` en un tenant donde solo es `auditor`, es rechazado con `403`?
-2. **Orden de Precedencia Plan vs RBAC**:
-   - ¿Si un usuario es `is_owner` o `Admin` de un tenant con plan `Free`, el `PlanGuard` bloquea correctamente módulos de pago (`assistant_ai`, `rounds`, etc.)?
-   - ¿Un tenant `SUSPENDIDO` queda bloqueado en endpoints de negocio aunque tenga JWT válido?
-3. **Ownership Scope (`scope_all`)**:
-   - ¿`scope_all=False` se aplica en la capa de repositorio/ORM y no solo en un endpoint suelto? ¿Qué pasa al hacer `GET /{id}`, `PATCH /{id}`, `DELETE /{id}` o búsqueda global?
+   - ¿Un Admin del Tenant A puede asignar un rol del Tenant B o modificar/borrar un rol `is_system=True`?
+   - ¿`X-Active-Role` opera estrictamente como intersección dentro del tenant activo?
+2. **Precedencia Plan vs RBAC**:
+   - ¿`PlanGuard` bloquea módulos no incluidos incluso si el usuario es `is_owner`?
+   - ¿`Tenant.payment_state == SUSPENDIDO` bloquea operaciones de negocio aunque el JWT sea válido?
+3. **Ownership (`scope_all=False`)**:
+   - ¿Aplica de forma uniforme en `get_all`, `count`, `get_by_id`, `update` y `delete` en `BaseRepository` (no solo en el listado)?
 4. **Concurrencia en Cuotas**:
-   - ¿`QuotaService` toma el lock dentro de la misma transacción en que inserta el registro (para evitar race condition check-then-act)?
+   - ¿El lock `pg_advisory_xact_lock` corre en la **misma transacción UnitOfWork** que el `INSERT`?
 5. **Verificación**:
    - Ejecuta `venv/bin/pytest`, `venv/bin/mypy app/ --ignore-missing-imports` y `venv/bin/ruff check`.
 

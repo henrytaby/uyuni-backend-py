@@ -1,135 +1,91 @@
 # Etapa 1: Modelo de Datos SaaS y Migración Segura de Datos Reales
 
-> **Objetivo**: Incorporar las entidades fundacionales de SaaS (`plan`, `tenant`, `tenant_user`, `tenant_invitation`) y añadir `tenant_id` a todas las tablas de dominio existentes **sin perder ni corromper un solo registro de tu negocio actual**.  
+> **Objetivo**: Incorporar las entidades fundacionales de SaaS (`plan`, `tenant`, `tenant_user`, `tenant_invitation`), migrar las FKs de `role_slug` a `role_id`, y añadir `tenant_id` a las tablas existentes **sin perder datos reales ni bloquear escrituras de producción**.  
 > **Dependencias**: Ninguna (primera etapa).  
-> **Riesgo principal**: Migración destructiva o colisión de constraints `UNIQUE` en tablas con datos reales o soft-deletes.
+> **Riesgo principal**: Bloqueo de tablas del POS en producción durante backfill/índices, o fallo de Postgres al cambiar `UNIQUE(slug)` por `UNIQUE(tenant_id, slug)` si aún existen FKs a `role.slug`.
 
 ---
 
 ## 1. Qué Tomamos de `uyuni-backend-nestjs-saas` y Qué Mejoramos
 
 - **Tomado de `002-multi-tenancy-core`**:
-  - Entidad `Plan` con límites cuantitativos (`max_users`, `storage_limit`) y gates cualitativos (`module_access` JSONB).
-  - Entidad `Tenant` con `slug`, `payment_state` (`ACTIVO`, `MOROSO`, `SUSPENDIDO`), fechas de suscripción e `is_active`.
-  - Entidad `TenantUser` con membresía por tenant (`UNIQUE(tenant_id, user_id)`).
-  - Índices únicos parciales (`WHERE is_active = true`) para convivir con soft-delete.
-- **Mejorado respecto a NestJS**:
-  - **Sin columna legacy `TenantUser.role` en texto plano**: En NestJS quedó un string `role = "EMPLEADO"` duplicado frente a `RoleAssignment`. Aquí nacemos directo con `tenant_user_role` apuntando a `role` para no tener dos fuentes de verdad.
-  - **Onboarding real**: Incluimos `tenant_invitation` desde el modelo inicial para invitar usuarios que aún no tienen cuenta.
-  - **Cuota de IA y Límites de Catálogo en `Plan`**: Además de `max_users` y `storage_limit`, agregamos `max_ai_queries_month` y `max_products` para monetizar el módulo `commerce/assistant` y `commerce_product`.
+  - `Plan` (`max_users`, `storage_limit_mb`, `module_access` JSONB), `Tenant` (`slug`, `payment_state`: `ACTIVO | MOROSO | SUSPENDIDO`), `TenantUser` (`UNIQUE(tenant_id, user_id)`) e índices únicos parciales (`WHERE is_active = true`).
+- **Mejorado y corregido frente a bloqueantes reales**:
+  1. **Fix B3 — Eliminar FKs a `role.slug` desde esta etapa**: Hoy [`RoleModule.role_slug`](../../../app/models/role.py#L31) y [`UserRole.role_slug`](../../../app/models/user.py#L76) apuntan por FK a `role.slug` (`unique=True`). Como en multi-tenant distintos tenants pueden usar el mismo slug de rol, **esta etapa migra esas relaciones a `role_id` (FK → `role.id`)** antes de cambiar la unicidad de `role.slug`.
+  2. **Fix B4 — Migración No-Bloqueante**: Backfill por lotes (`LIMIT N`), `CREATE INDEX CONCURRENTLY` con `autocommit_block()` en Alembic (PostgreSQL), y prueba cronometrada sobre copia de la base real.
+  3. **Sin columna legacy `TenantUser.role` en texto plano** + inclusión de `tenant_invitation` y cuotas de IA/productos en `plan`.
 
 ---
 
-## 2. Nuevas Entidades y Campos (SQLModel, nombres en singular)
+## 2. Nuevas Entidades y Evolución del Esquema (23 tablas actuales → SaaS)
 
-### 2.1 `plan` (Global)
-| Columna | Tipo | Restricciones | Notas |
-|---|---|---|---|
-| `id` | `UUID` | PK (UUIDv7) | Hereda de `BaseModel` + `AuditMixin` |
-| `name` | `VARCHAR(80)` | `NOT NULL` | Ej: `Free`, `Emprendedor`, `Pro`, `Enterprise` (único parcial `is_active=true`) |
-| `slug` | `VARCHAR(50)` | `NOT NULL` | `free`, `pro`, `enterprise` |
-| `tier_level` | `INT` | `NOT NULL` | `0`, `1`, `2`, `3` para comparar upgrades/downgrades |
-| `max_users` | `INT` | `NOT NULL` | Límite de miembros activos en `tenant_user` |
-| `max_products` | `INT` | `NOT NULL` | Límite de SKUs activos en `commerce_product` |
-| `storage_limit_mb` | `BIGINT` | `NOT NULL` | Cuota de medios en Cloudinary/S3 |
-| `max_ai_queries_month` | `INT` | `NOT NULL` | Cuota mensual del Copiloto IA |
-| `module_access` | `JSONB` | `NOT NULL` | Ej: `{"commerce": true, "rounds": true, "assistant_ai": true, "tasks": true}` |
-| `price_monthly` | `NUMERIC(10,2)` | `NULL` | Referencia comercial |
-| `is_active` | `BOOLEAN` | `DEFAULT true` | Soft-delete |
+### 2.1 Tablas Nuevas (nombres en singular)
+- **`plan`** (Global): `id`, `name`, `slug`, `tier_level`, `max_users`, `max_products`, `storage_limit_mb`, `max_ai_queries_month`, `module_access` (JSONB), `price_monthly`, `is_active` + `AuditMixin`.
+- **`tenant`** (Global): `id`, `plan_id` (FK `plan.id`), `name`, `slug`, `payment_state` (`ACTIVO|MOROSO|SUSPENDIDO`), `subscription_start`, `subscription_end`, `settings` (JSONB), `is_active` + `AuditMixin`.
+- **`tenant_user`** (Tenant-Scoped): `id`, `tenant_id` (FK `tenant.id`), `user_id` (FK `user.id`), `is_owner`, `is_active`, `joined_at`, `UNIQUE(tenant_id, user_id)` + `AuditMixin`.
+- **`tenant_invitation`** (Tenant-Scoped): `id`, `tenant_id`, `email`, `role_id` (FK `role.id`), `token_hash` (único), `expires_at`, `accepted_at`, `invited_by_id`, `is_active` + `AuditMixin`.
 
-### 2.2 `tenant` (Global)
-| Columna | Tipo | Restricciones | Notas |
-|---|---|---|---|
-| `id` | `UUID` | PK | Hereda de `BaseModel` + `AuditMixin` |
-| `plan_id` | `UUID` | FK → `plan.id`, `NOT NULL` | Plan activo |
-| `name` | `VARCHAR(150)` | `NOT NULL` | Nombre del emprendimiento |
-| `slug` | `VARCHAR(80)` | `NOT NULL` | Subdominio/identificador URL (único parcial `WHERE is_active = true`) |
-| `payment_state` | `ENUM` | `ACTIVO \| MOROSO \| SUSPENDIDO` | Default `ACTIVO` |
-| `subscription_start` | `TIMESTAMP` | `NULL` | Inicio ciclo |
-| `subscription_end` | `TIMESTAMP` | `NULL` | Fin ciclo / gracia |
-| `settings` | `JSONB` | `DEFAULT '{}'` | Moneda, timezone (`America/La_Paz`), branding, logo |
-| `is_active` | `BOOLEAN` | `DEFAULT true` | Soft-delete |
-
-### 2.3 `tenant_user` (Tenant-Scoped + RLS)
-| Columna | Tipo | Restricciones | Notas |
-|---|---|---|---|
-| `id` | `UUID` | PK | Hereda de `BaseModel` + `AuditMixin` |
-| `tenant_id` | `UUID` | FK → `tenant.id`, `NOT NULL` | Empresa |
-| `user_id` | `UUID` | FK → `user.id`, `NOT NULL` | Usuario global |
-| `is_owner` | `BOOLEAN` | `DEFAULT false` | Dueño principal del emprendimiento |
-| `is_active` | `BOOLEAN` | `DEFAULT true` | Revocación de membresía |
-| `joined_at` | `TIMESTAMP` | `DEFAULT now()` | Fecha de ingreso |
-| — | `UNIQUE` | `(tenant_id, user_id)` | Un registro de membresía por usuario/empresa |
-
-### 2.4 `tenant_invitation` (Tenant-Scoped + RLS)
-- `id`, `tenant_id`, `email`, `role_id` (o `role_slug`), `token_hash` (único), `expires_at`, `accepted_at`, `invited_by_id`, `is_active`.
-
-### 2.5 Evolución de `user` (Global)
-- Agregar `is_platform_admin: bool = False` (diferenciar administrador de la plataforma SaaS de un admin de un emprendimiento).
-- Mantener `username` temporalmente por compatibilidad con tu cliente actual, pero hacer `email` obligatorio y único (`WHERE is_active = true`).
+### 2.2 Clasificación Exacta de las 23 Tablas Existentes
+- **3 Globales sin `tenant_id`**: `user` (agregar `is_platform_admin: bool = False`, mantener `username` nullable/legacy), `module_group`, `module`.
+- **4 Híbridas con `tenant_id` nullable**:
+  - `role` (`is_system: bool = False`, `tenant_id` nullable), `role_module` (`tenant_id` nullable, **migra FK `role_slug` → `role_id`**).
+  - `audit_log` (`tenant_id` nullable para eventos pre-auth/plataforma).
+  - `user_log_login` (`tenant_id` nullable porque un intento fallido ocurre antes de resolver tenant).
+- **16 Estrictamente Tenant-Scoped (`tenant_id NOT NULL`)**:
+  - `user_role` (migra FK `role_slug` → `role_id` y agrega `tenant_id` / prepara evolución a `tenant_user_role` en Etapa 4), `user_revoked_token`, `pending_asset_deletion`, `task`, y las 12 tablas de `commerce_*` (`commerce_category`, `commerce_channel`, `commerce_storage_location`, `commerce_investment_round`, `commerce_batch`, `commerce_product_master`, `commerce_product_master_image`, `commerce_product_master_external_link`, `commerce_product`, `commerce_sale_number_sequence`, `commerce_sale`, `commerce_sale_item`).
 
 ---
 
-## 3. Estrategia Zero-Data-Loss: Expand → Backfill → Contract (Alembic)
+## 3. Estrategia Zero-Data-Loss & Zero-Downtime (Expand → Backfill → Contract)
 
-**Regla estricta**: Nunca ejecutes `add_column(..., nullable=False)` directo sobre tablas con datos en producción. Se divide en 3 pasos dentro de migraciones ordenadas (previo `pg_dump` obligatorio):
+> **Pre-requisito**: Declarar `MIGRATION_DATABASE_URL: str | None = None` en `app/core/config.py` y `.env.example`; `alembic/env.py` debe leer `settings.MIGRATION_DATABASE_URL or settings.DATABASE_URL` (e importar todos los modelos nuevos). Desactivar `create_db_and_tables()` en `app/main.py` cuando `ENVIRONMENT == "production"`.
 
-### Paso 1 — Expand (Tablas SaaS + Columnas `tenant_id` Nullable + Seed Tenant #1)
-1. Crear tablas `plan`, `tenant`, `tenant_user`, `tenant_invitation`.
-2. Insertar el Plan inicial (ej. `Enterprise / Founder`) y crear el **Tenant #1** (tu emprendimiento actual, ej. `slug = "uyuni-principal"`).
-3. Migrar todos los `user` existentes creando su fila en `tenant_user` vinculada al `Tenant #1` (y marcando tu usuario principal como `is_owner = true` y opcionalmente `is_platform_admin = true`).
-4. Agregar `tenant_id UUID NULL` (FK → `tenant.id`) a las 17 tablas operativas:
-   - Core/Auth: `user_role` (o nueva `tenant_user_role`), `user_log_login`, `user_revoked_token`, `pending_asset_deletion`, `audit_log` (esta queda nullable permanente), `role` (queda nullable permanente), `role_module` (queda nullable permanente).
-   - Tasks: `task`.
-   - Commerce: `commerce_category`, `commerce_channel`, `commerce_storage_location`, `commerce_investment_round`, `commerce_batch`, `commerce_product_master`, `commerce_product_master_image`, `commerce_product_master_external_link`, `commerce_product`, `commerce_sale_number_sequence`, `commerce_sale`, `commerce_sale_item`.
+### Migración A — Expand (Rápida, sin locks largos)
+1. Crear `plan`, `tenant`, `tenant_user`, `tenant_invitation`.
+2. Insertar Plan inicial (`Enterprise / Founder`) y **Tenant #1** (tu negocio actual).
+3. Poblar `tenant_user` para todos los usuarios existentes asignados al Tenant #1 (marcando tu usuario principal como `is_owner = True`).
+4. Agregar `tenant_id UUID NULL` (sin `NOT NULL` todavía) a las **20 tablas** que llevan `tenant_id` (4 híbridas + 16 estrictas), usando FK `NOT VALID` en Postgres si se requiere evitar validación de escaneo completo inmediato.
+5. Agregar `role_id UUID NULL` (FK → `role.id`) a `role_module` y `user_role` (`is_system BOOLEAN DEFAULT false` en `role`).
 
-### Paso 2 — Backfill (Asignar todos los datos reales al Tenant #1)
-1. `UPDATE <tabla> SET tenant_id = '<TENANT_1_UUID>' WHERE tenant_id IS NULL;` para todas las tablas estrictamente tenant-scoped.
-2. Para `role` y `role_module`: decidir explícitamente cuáles roles existentes pasan a ser **roles globales del sistema** (`tenant_id IS NULL`, ej. `admin`, `empleado`, `auditor`) y cuáles son custom del Tenant #1.
-3. **Caso especial `commerce_sale_number_sequence`**:
-   - Hoy tiene `name` como PK única (`models.py`).
-   - Migrar a clave compuesta `(tenant_id, name)` manteniendo el `last_value` actual intacto para el Tenant #1 (ej. si vas por la venta #350, el Tenant #1 sigue en #351 y el Tenant #2 arrancará en #1).
+### Migración B — Backfill Batcheado (No-bloqueante)
+1. **Backfill de `role_id`**:
+   - Actualizar `role_module.role_id` y `user_role.role_id` haciendo match con `role.slug`.
+   - Marcar roles base existentes como `is_system = True` (`tenant_id = NULL`) si son plantillas globales.
+2. **Backfill de `tenant_id` por lotes** (para evitar bloquear escrituras del POS):
+   - En PostgreSQL, actualizar en bucle por lotes (`LIMIT 5000` usando `ctid` o `id` hasta `rowcount == 0` con `COMMIT` entre lotes o pausa breve si hay tráfico) asignando `<TENANT_1_UUID>` en las 16 tablas estrictas y en registros históricos de `audit_log` / `user_log_login`.
+3. **Secuencia de ventas `commerce_sale_number_sequence`**:
+   - Agregar `tenant_id` con `<TENANT_1_UUID>`, cambiar PK a `(tenant_id, name)` manteniendo exactamente el `last_value` actual para el Tenant #1.
 
-### Paso 3 — Contract (Endurecimiento de Constraints e Índices)
-1. Verificar con `SELECT count(*) FROM <tabla> WHERE tenant_id IS NULL` = 0 en todas las tablas obligatorias.
-2. Alterar `tenant_id` a `NOT NULL` en todas las tablas estrictamente tenant-scoped.
-3. **Reemplazar `UNIQUE` globales por `UNIQUE` por Tenant (parciales donde aplique soft-delete)**:
-   - `commerce_sale.sale_number` → `UNIQUE (tenant_id, sale_number)`.
-   - `commerce_product.sku` (si existe único) → `CREATE UNIQUE INDEX uq_product_tenant_sku ON commerce_product (tenant_id, sku) WHERE is_active = true;` (o por `deleted_at IS NULL` según el modelo de borrado de cada tabla).
-   - `commerce_category.name`, `commerce_channel.name`, `commerce_storage_location.name`, `commerce_product_master.code` → `UNIQUE` por `(tenant_id, campo)` (parcial si hay soft-delete).
-   - `role.slug` / `role.name` → permitir mismo `slug` en distintos tenants (`UNIQUE (tenant_id, slug) WHERE tenant_id IS NOT NULL`, más `UNIQUE (slug) WHERE tenant_id IS NULL` para roles de sistema).
-4. Crear índices compuestos con `tenant_id` primero para rendimiento multi-tenant:
-   - `INDEX (tenant_id, created_at DESC)`
-   - `INDEX (tenant_id, is_active)` (en tablas con `is_active`)
-   - `INDEX (tenant_id, created_by_id)` (acelera el filtro `scope_all = False` de RBAC).
+### Migración C — Índices Concurrentes y Contract
+1. **Índices fuera de transacción (`CONCURRENTLY` en PostgreSQL)**:
+   - Usar `with op.get_context().autocommit_block():` (solo cuando `dialect.name == "postgresql"`) para crear `CREATE INDEX CONCURRENTLY`:
+     - Índices compuestos `(tenant_id, created_at DESC)`, `(tenant_id, is_active)`, `(tenant_id, created_by_id)`.
+     - Índices únicos parciales por tenant (`WHERE is_active = true` donde aplique soft-delete): `commerce_sale(tenant_id, sale_number)`, `commerce_product(tenant_id, sku)`, `commerce_category(tenant_id, name)`, `commerce_channel(tenant_id, name)`, `commerce_storage_location(tenant_id, name)`, `commerce_product_master(tenant_id, code)`, `role(tenant_id, slug) WHERE tenant_id IS NOT NULL` y `role(slug) WHERE tenant_id IS NULL`.
+2. **Eliminar FKs viejas y endurecer (`Contract`)**:
+   - Verificar que `count(*) WHERE role_id IS NULL` sea 0 en `role_module`/`user_role`, dropear FKs/columnas `role_slug` y `UNIQUE` globales viejos.
+   - Verificar que `count(*) WHERE tenant_id IS NULL` sea 0 en las 16 tablas estrictas, ejecutar `ALTER TABLE ... ALTER COLUMN tenant_id SET NOT NULL` (y `VALIDATE CONSTRAINT` si se usaron FKs `NOT VALID`).
 
 ---
 
 ## 4. Mixin Reutilizable en SQLModel
 
-Crear en `app/models/mixins.py`:
-
-```python
-class TenantMixin(SQLModel):
-    """Mixin para entidades estrictamente aisladas por tenant."""
-    tenant_id: uuid.UUID = Field(
-        foreign_key="tenant.id",
-        nullable=False,
-        index=True,
-    )
-```
-
-Y un registro explícito en `app/core/tenancy/models_registry.py` (análogo a `tenant-scoped-models.ts` de NestJS) con:
-- `TENANT_SCOPED_MODELS` (obligatorias)
-- `NULLABLE_TENANT_MODELS` (`Role`, `RoleModule`, `AuditLog`)
-- `GLOBAL_MODELS` (`Plan`, `Tenant`, `User`, `ModuleGroup`, `Module`, `RefreshToken`)
+- `TenantMixin` en `app/models/mixins.py`.
+- `app/core/tenancy/models_registry.py` clasificando explícitamente las 23 tablas actuales + nuevas.
 
 ---
 
-## 5. Criterios de Aceptación de la Etapa 1
+## 5. Rollback Runbook (Etapa 1)
 
-- [ ] Backup completo (`pg_dump`) probado y restaurable antes de tocar producción.
-- [ ] `venv/bin/alembic upgrade head` ejecuta limpio sobre una copia de tu base de datos real de producción.
-- [ ] El 100% de tus productos, lotes, rondas y ventas actuales quedan asignados al `Tenant #1` y conservan sus UUIDs y correlativos (`sale_number`).
-- [ ] Es posible insertar dos `commerce_sale` con `sale_number = 1` en dos `tenant_id` distintos sin violar constraints, pero falla si pertenecen al mismo `tenant_id`.
-- [ ] `venv/bin/pytest` sigue pasando en verde tras adaptar `TenantMixin` en los modelos.
+1. **Antes de ejecutar en producción**: tomar snapshot/backup `pg_dump -Fc` y cronometrar la migración completa sobre una copia (branch de Neon o `uyuni_test` local).
+2. **Si falla en Paso A o B (antes de Contract)**: Ninguna columna vieja (`role_slug`) ni dato fue borrado; basta ejecutar `alembic downgrade <rev_anterior>` o restaurar el snapshot. La app actual sigue operando normalmente.
+3. **Si falla en Paso C (índices `CONCURRENTLY`)**: Un `CREATE INDEX CONCURRENTLY` fallido deja un índice `INVALID` en Postgres; eliminarlo con `DROP INDEX CONCURRENTLY IF EXISTS ...` sin bloquear la tabla, corregir y reintentar.
+4. **Si se requiere revertir tras Paso C**: Restaurar el backup `pg_dump` previo (ventana controlada) o ejecutar el `downgrade` que reconstruye `role_slug` desde `role_id` antes de eliminar `tenant_id`.
+
+---
+
+## 6. Criterios de Aceptación
+
+- [ ] Prueba cronometrada exitosa de `alembic upgrade head` sobre una copia real de tu base de producción.
+- [ ] `RoleModule` y `UserRole` operan 100% con `role_id` sin FKs a `role.slug`.
+- [ ] El 100% de tus datos actuales queda en Tenant #1 conservando UUIDs y `sale_number` actual.
+- [ ] `venv/bin/pytest` pasa en verde.

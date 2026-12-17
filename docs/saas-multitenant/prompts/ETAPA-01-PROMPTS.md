@@ -14,37 +14,33 @@ Trabaja en `/opt/uyuni/uyuni-backend-py` implementando ÚNICAMENTE la **Etapa 1*
 
 ### Alcance exacto de esta Etapa 1
 1. **Nuevos modelos SaaS (nombres de tabla estrictamente en singular)**:
-   - `plan` (con `tier_level`, `max_users`, `max_products`, `storage_limit_mb`, `max_ai_queries_month`, `module_access`, `price_monthly`, `is_active`).
-   - `tenant` (con `plan_id`, `name`, `slug`, `payment_state` ENUM `ACTIVO|MOROSO|SUSPENDIDO`, `subscription_start`, `subscription_end`, `settings`, `is_active`).
-   - `tenant_user` (`tenant_id`, `user_id`, `is_owner`, `is_active`, `joined_at`, `UNIQUE(tenant_id, user_id)`).
-   - `tenant_invitation` (`tenant_id`, `email`, `role_id`, `token_hash`, `expires_at`, `accepted_at`, `invited_by_id`, `is_active`).
-2. **Evolución de `user`**: agregar `is_platform_admin: bool = False`, mantener compatibilidad temporal con `username` sin romper el flujo actual.
-3. **`TenantMixin` y registro de modelos**:
-   - Crear `TenantMixin` en `app/models/mixins.py`.
-   - Crear `app/core/tenancy/models_registry.py` clasificando todas las tablas en `TENANT_SCOPED_MODELS`, `NULLABLE_TENANT_MODELS` (`Role`, `RoleModule`, `AuditLog`) y `GLOBAL_MODELS`.
-   - Aplicar `tenant_id` a las tablas correspondientes según `00-MASTER-PLAN.md` y `01-ETAPA-MODELO-SAAS-Y-MIGRACION-DATOS.md`.
-4. **Migraciones Alembic seguras (Expand → Backfill → Contract)**:
-   - Asegurar que todos los nuevos modelos se importen en `alembic/env.py`.
-   - Agregar soporte en `alembic/env.py` para `MIGRATION_DATABASE_URL` con fallback a `settings.DATABASE_URL`.
+   - `plan`, `tenant`, `tenant_user`, `tenant_invitation` (según `01-ETAPA-MODELO-SAAS-Y-MIGRACION-DATOS.md`).
+2. **Evolución de `user` y clasificación exacta de las 23 tablas**:
+   - En `user`: agregar `is_platform_admin: bool = False`, mantener compatibilidad temporal con `username` nullable/legacy.
+   - Crear `TenantMixin` en `app/models/mixins.py` y `app/core/tenancy/models_registry.py` clasificando todas las tablas:
+     - 3 globales (`user`, `module_group`, `module`)
+     - 4 híbridas `tenant_id` nullable (`role`, `role_module`, `audit_log`, `user_log_login`)
+     - 16 estrictamente tenant-scoped (`user_role`, `user_revoked_token`, `pending_asset_deletion`, `task`, y las 12 `commerce_*`).
+3. **Fix B3 — Migrar FKs `role_slug` → `role_id` DESDE ESTA ETAPA**:
+   - En `app/models/role.py` (`RoleModule`) y `app/models/user.py` (`UserRole`), migrar de `role_slug` (FK a `role.slug`) a `role_id` (FK a `role.id`) y agregar `is_system: bool = False` en `Role`.
+   - Actualizar los usos de `role_slug` en `app/auth/permissions.py` y `app/core/manifests/` para resolver vía `role_id` / relación `role` sin depender de FK en `role.slug`.
+4. **Migraciones Alembic No-Bloqueantes (Fix B4: Expand → Backfill batcheado → `CONCURRENTLY` → Contract)**:
+   - Declarar `MIGRATION_DATABASE_URL: str | None = None` en `app/core/config.py` (`Settings`) y `.env.example`, importar todos los modelos nuevos en `alembic/env.py` y leer `settings.MIGRATION_DATABASE_URL or settings.DATABASE_URL`.
    - En `app/main.py`: no ejecutar `create_db_and_tables()` cuando `ENVIRONMENT == "production"`.
-   - Paso Expand: crear tablas SaaS, insertar Plan inicial y Tenant #1 por defecto, poblar `tenant_user` para los usuarios existentes, agregar `tenant_id` nullable a las tablas existentes.
-   - Paso Backfill: asignar todos los registros existentes al Tenant #1 sin perder datos ni UUIDs; migrar `commerce_sale_number_sequence` a PK compuesta `(tenant_id, name)` conservando el `last_value` actual del Tenant #1.
-   - Paso Contract: volver `tenant_id` `NOT NULL` en tablas estrictamente scoped; migrar `UNIQUE` globales (`sale_number`, `sku`, `name`, `code`, `role.slug`, etc.) a índices únicos por `(tenant_id, campo)` (parciales `WHERE is_active = true` donde aplique soft-delete en PostgreSQL) + índices compuestos `(tenant_id, ...)`.
-5. **Compatibilidad temporal**: no implementar aún RLS ni el nuevo Auth/RBAC completo (eso es Etapa 2-4), pero asegúrate de que los tests existentes pasen sin romperse (ej. proveyendo un `tenant_id` default temporal en factories/tests si es necesario mientras llega Etapa 2).
+   - Paso Expand: crear tablas SaaS, insertar Plan inicial y Tenant #1 por defecto, poblar `tenant_user`, agregar `tenant_id UUID NULL` y `role_id UUID NULL`.
+   - Paso Backfill: rellenar `role_id` desde `role.slug`; en PostgreSQL hacer backfill de `tenant_id` al Tenant #1 **por lotes (`LIMIT 5000` en loop)** para no bloquear el POS; migrar `commerce_sale_number_sequence` a PK compuesta `(tenant_id, name)` manteniendo `last_value`.
+   - Paso Índices y Contract: crear índices compuestos y únicos parciales por tenant usando `CREATE INDEX CONCURRENTLY` dentro de `op.get_context().autocommit_block()` (cuando dialecto == `postgresql`); dropear FKs/columnas viejas `role_slug` y `UNIQUE` globales antiguos; aplicar `SET NOT NULL` solo tras verificar `0` nulos.
+5. **Compatibilidad temporal**: mantener los tests existentes en verde antes de Etapa 1.5/Etapa 2.
 
 ### Restricciones
-- NO implementes Etapa 2 (hooks `do_orm_execute`/RLS), Etapa 3 (refresh token rotation) ni Etapa 4 (`PlanGuard`).
-- NO borres ni alteres datos reales; diseña migraciones reversibles (`downgrade`) en la medida de lo posible.
+- NO implementes Etapa 1.5 (UnitOfWork), Etapa 2 (ORM hooks / RLS), Etapa 3 ni Etapa 4.
+- NO borres datos reales ni asumas migraciones desde hojas de cálculo.
 
 ### Validación obligatoria al terminar
-Ejecuta y reporta el resultado real de:
 - `venv/bin/pytest tests/ -q --tb=short --disable-warnings`
 - `venv/bin/mypy app/ --ignore-missing-imports`
 - `venv/bin/ruff check app/ tests/ && venv/bin/ruff format --check app/ tests/`
-- Verifica que `alembic` genere/aplique limpio (si hay DB de prueba configurada).
-
-### Formato de respuesta final
-Entrega un resumen estructurado con: archivos creados/modificados, migraciones Alembic generadas, decisiones tomadas sobre `UNIQUE` constraints y resultados exactos de los comandos de verificación.
+- Si dispones de `TEST_DATABASE_URL` (PostgreSQL), prueba `alembic upgrade head` cronometrado y verifica el esquema resultante.
 ```
 
 ---
@@ -52,36 +48,29 @@ Entrega un resumen estructurado con: archivos creados/modificados, migraciones A
 ## Prompt 2 — Code Review & Auditoría (Copiar en un Chat B nuevo)
 
 ```text
-Actúa como **Senior Backend Architect & DBA Reviewer** en `/opt/uyuni/uyuni-backend-py`. NO modifiques archivos todavía; primero audita completamente la implementación de la **Etapa 1** (Modelo SaaS y Migración de Datos).
+Actúa como **Senior Backend Architect & DBA Reviewer** en `/opt/uyuni/uyuni-backend-py`. NO modifiques archivos todavía; audita la implementación de la **Etapa 1**.
 
 ### Documentos de referencia
 - `AGENTS.md`
 - `docs/saas-multitenant/00-MASTER-PLAN.md`
 - `docs/saas-multitenant/01-ETAPA-MODELO-SAAS-Y-MIGRACION-DATOS.md`
 
-### Qué debes inspeccionar
-1. Revisa `git status` y `git diff` completo, además de las nuevas migraciones en `alembic/versions/` y `alembic/env.py`.
-2. Revisa todas las tablas listadas en `app/models/`, `app/modules/tasks/models.py` y `app/modules/commerce/**/models.py`.
-
 ### Checklist estricto de Auditoría (Etapa 1)
 1. **Reglas de `AGENTS.md`**:
-   - ¿Todas las tablas nuevas tienen nombre estrictamente en **singular** (`plan`, `tenant`, `tenant_user`, `tenant_invitation`)?
-   - ¿Todos los modelos nuevos están importados en `alembic/env.py`?
-   - ¿Se desactivó `create_all()` en producción?
-2. **Integridad de datos reales (Zero-Data-Loss)**:
-   - ¿Las migraciones siguen **Expand → Backfill → Contract**? ¿Existe algún `add_column(..., nullable=False)` sin `server_default` ni backfill previo que fallaría sobre una DB con datos reales?
-   - ¿`commerce_sale_number_sequence` quedó con PK compuesta `(tenant_id, name)` manteniendo el `last_value` del Tenant #1?
-   - ¿Los `UNIQUE` globales (`commerce_sale.sale_number`, `commerce_product.sku`, `commerce_category.name`, `role.slug`, etc.) fueron convertidos correctamente a únicos por `tenant_id` (y parciales donde aplica soft-delete)?
-   - ¿Quedó alguna de las 23 tablas originales sin clasificar en `app/core/tenancy/models_registry.py`?
-3. **Compatibilidad SQLite vs PostgreSQL**:
-   - Si las migraciones usan sintaxis específica de PostgreSQL (ej. `WHERE is_active = true` en índices parciales o `ENUM`), ¿manejan correctamente el dialecto sin romper tests SQLite?
-4. **Calidad técnica y verificación real**:
+   - ¿Tablas nuevas en singular? ¿Todos los modelos importados en `alembic/env.py`? ¿`create_all()` deshabilitado en producción?
+2. **Fix B3 (`role_slug` → `role_id`)**:
+   - ¿Se eliminaron las FKs a `role.slug` de `role_module` y `user_role` **antes** de reemplazar `UNIQUE(role.slug)` por índices por tenant?
+   - ¿`user_log_login.tenant_id` quedó nullable (para intentos fallidos pre-tenant)?
+3. **Fix B4 (Zero-Downtime & Zero-Data-Loss)**:
+   - ¿El backfill de `tenant_id` en Postgres es batcheado (`LIMIT`) y no un solo `UPDATE` masivo bloqueante?
+   - ¿Los índices en Postgres usan `CREATE INDEX CONCURRENTLY` con `autocommit_block()`?
+   - ¿`commerce_sale_number_sequence` conserva `last_value` del Tenant #1 con PK compuesta `(tenant_id, name)`?
+   - ¿Están las 23 tablas existentes correctamente clasificadas en `models_registry.py`?
+4. **Verificación**:
    - Ejecuta `venv/bin/pytest tests/ -q --tb=short --disable-warnings`, `venv/bin/mypy app/ --ignore-missing-imports` y `venv/bin/ruff check app/ tests/`.
 
 ### Formato de salida
-Emite un dictamen claro:
 - **Estado**: `APROBADO` o `RECHAZADO (requiere correcciones)`
-- **Blockers críticos** (si existen, con archivo y línea exacta)
-- **Mejoras recomendadas (no bloqueantes)**
-- **Confirmación de checks ejecutados**
+- **Blockers críticos** (archivo y línea)
+- **Confirmación de checks**
 ```

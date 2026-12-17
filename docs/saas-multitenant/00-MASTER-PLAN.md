@@ -1,17 +1,21 @@
 # Plan Maestro: Evolución de `uyuni-backend-py` a SaaS Multi-Tenant Enterprise
 
-> **Estado**: Planificación (Pre-implementación)  
-> **Objetivo**: Convertir el backend productivo actual ([`uyuni-backend-py`](../../README.md)) en una plataforma **SaaS Multi-Tenant de nivel Enterprise**, protegiendo al 100% los datos reales de la operación actual y adoptando lo mejor de la arquitectura diseñada en `uyuni-backend-nestjs-saas` (corrigiendo sus brechas detectadas).
+> **Estado**: Planificación Auditada (Lista para ejecución por etapas)  
+> **Objetivo**: Convertir el backend productivo actual ([`uyuni-backend-py`](../../README.md)) en una plataforma **SaaS Multi-Tenant de nivel Enterprise**, protegiendo al 100% los datos reales de la operación actual, tomando lo mejor de `uyuni-backend-nestjs-saas` y corrigiendo las brechas detectadas en ambos proyectos.
 
 ---
 
 ## 1. Estrategia Elegida y Por Qué Funciona
 
-En lugar de reescribir desde cero en NestJS todo el dominio comercial ya validado en producción (`commerce`, tri-precio, lotes, rondas de inversión, POS, copiloto IA, ETL), **evolucionamos `uyuni-backend-py` por etapas incrementales**:
+En lugar de reescribir desde cero en NestJS todo el dominio comercial ya validado en producción (`commerce`, tri-precio, lotes, rondas de inversión, POS, copiloto IA), **evolucionamos `uyuni-backend-py` por etapas incrementales**:
 
-1. **Cero pérdida de funcionalidades**: Se conserva todo el módulo `commerce`, `tasks`, `core`, `media`, `catalogs`, `audit` y el copiloto IA.
-2. **Cero pérdida de datos reales**: La base actual de tu negocio pasa a ser el **Tenant #1** mediante migraciones Alembic seguras (*Expand → Backfill → Contract*).
-3. **Paridad Enterprise real**: Se incorporan los mecanismos de seguridad y gobernanza de `uyuni-backend-nestjs-saas` (aislamiento en 2 capas ORM + PostgreSQL RLS, `Plan` + cuotas atómicas, RBAC por tenant, refresh rotation con detección de reuso, tests anti-fuga en PostgreSQL real) **y se corrigen las brechas que aún tenía el prototipo NestJS** (Redis distribuido en lugar de `Map` en memoria, preservación de `tenant_id` en refresh rotation, `PlanFeatureGuard`, `Idempotency-Key` y CDC transaccional).
+1. **Cero pérdida de funcionalidades**: Se conserva todo el módulo `commerce`, `tasks`, `core`, `media`, `catalogs`, `audit` y el copiloto IA. *(Nota: la migración desde hojas de cálculo ya quedó superada y no forma parte del alcance).*
+2. **Cero pérdida de datos reales ni downtime**: La base actual de tu negocio pasa a ser el **Tenant #1** mediante migraciones Alembic no-bloqueantes (*Expand → Backfill batcheado → `CREATE INDEX CONCURRENTLY` → Contract*).
+3. **Aislamiento real verificable (sin huecos)**:
+   - **UnitOfWork (Etapa 1.5)** antes de activar RLS, eliminando `commit()` sueltos dentro de `BaseRepository` que borrarían `SET LOCAL`.
+   - **ORM Fail-Closed (Etapa 2)** cubriendo tanto `SELECT` como **Bulk DML** (`update(...)` / `delete(...)`) y `before_flush`.
+   - **PostgreSQL RLS + Startup Guard** que aborta si el rol de app tiene `SUPERUSER` o `BYPASSRLS`, más triggers DB para `tenant_id` inmutable y `audit_log` append-only.
+   - **Idempotencia POS desde Etapa 5** junto con la adaptación de ventas.
 
 ---
 
@@ -27,11 +31,12 @@ flowchart TB
     CTX --> TG["2. TenantGuard: Membresía activa en TenantUser (cache Redis)"]
     TG --> PG["3. PlanGuard: PaymentState (ACTIVO/MOROSO/SUSPENDIDO) + module_access"]
     PG --> RBAC["4. PermissionChecker: module + action + scope_all (ANY/OWN)"]
-    RBAC --> IDEMP["Idempotency Dependency (en POST/PATCH críticos)"]
-    IDEMP --> SVC["Application Services / Use Cases (SOLID + Domain Events)"]
-    SVC --> REPO["TenantScopedRepository / BaseRepository[T]"]
-    REPO --> ORM["SQLAlchemy Hooks: do_orm_execute + before_flush + after_flush (CDC)"]
-    ORM --> DB[("PostgreSQL 16+ con RLS (SET LOCAL app.tenant_id)")]
+    RBAC --> IDEMP["Idempotency Dependency (en POST /commerce/sales y mutaciones críticas)"]
+    IDEMP --> UOW["UnitOfWork: 1 transacción por caso de uso (sin commits en repos)"]
+    UOW --> SVC["Application Services / Use Cases (SOLID + Outbox Transaccional)"]
+    SVC --> REPO["BaseRepository[T] (scope_all + filtros declarativos)"]
+    REPO --> ORM["SQLAlchemy Hooks: after_begin + do_orm_execute (SELECT/UPDATE/DELETE) + before_flush + after_flush (CDC)"]
+    ORM --> DB[("PostgreSQL 16+ con FORCE RLS (SET LOCAL app.tenant_id) + Triggers inmutabilidad")]
 ```
 
 ---
@@ -40,61 +45,53 @@ flowchart TB
 
 | Etapa | Documento | Foco Principal | Entregable Verificable |
 |---|---|---|---|
-| **01** | [01-ETAPA-MODELO-SAAS-Y-MIGRACION-DATOS.md](./01-ETAPA-MODELO-SAAS-Y-MIGRACION-DATOS.md) | Tablas SaaS (`plan`, `tenant`, `tenant_user`, `tenant_invitation`) + backfill seguro del Tenant #1 en las 23 tablas existentes + índices únicos parciales | Migración Alembic reversible con datos reales intactos bajo Tenant #1 |
-| **02** | [02-ETAPA-AISLAMIENTO-TENANT-ORM-Y-RLS.md](./02-ETAPA-AISLAMIENTO-TENANT-ORM-Y-RLS.md) | `TenantContext` (`ContextVar`), hooks SQLAlchemy fail-closed (`do_orm_execute` / `before_flush`), PostgreSQL RLS (`SET LOCAL`) y suite PostgreSQL anti-fugas (sin Docker) | Tests automáticos probando que Tenant A jamás lee/escribe datos de Tenant B + gate CI de cobertura RLS |
-| **03** | [03-ETAPA-AUTH-ENTERPRISE-Y-SESIONES.md](./03-ETAPA-AUTH-ENTERPRISE-Y-SESIONES.md) | Login por email (compatible con username legacy), `switch-tenant`, `refresh_token` con rotación + familia + preservación de `tenant_id`, invitaciones y lockout | Flujo multi-tenant completo sin regresión de sesión al rotar token |
-| **04** | [04-ETAPA-RBAC-Y-PLAN-GATING.md](./04-ETAPA-RBAC-Y-PLAN-GATING.md) | Roles globales + custom por tenant (`tenant_user_role`), `scope_all` en repositorio, `PlanFeatureGuard`, estados de pago y cuotas atómicas (`pg_advisory_xact_lock`) | Un tenant Free/Suspendido recibe 403/402 en módulos/cuotas bloqueados; un Empleado con `scope_all=False` solo ve sus registros |
-| **05** | [05-ETAPA-MODULOS-COMERCIO-CLEAN-ARCH.md](./05-ETAPA-MODULOS-COMERCIO-CLEAN-ARCH.md) | Adaptación de `commerce` (folio por tenant, tri-precio, stock, catálogo público por `tenant_slug`, Copiloto IA con cuota), `media` (cuota almacenamiento) y ETLs + refactor SOLID/Clean Architecture | Operación comercial multi-empresa completa y desacoplada por eventos |
-| **06** | [06-ETAPA-PRODUCCION-REDIS-COLAS-OBSERVABILIDAD.md](./06-ETAPA-PRODUCCION-REDIS-COLAS-OBSERVABILIDAD.md) | Redis distribuido, `Idempotency-Key`, colas asíncronas (`ARQ`/`Taskiq`), rate limit por tenant, `/health/ready`, OpenTelemetry y API versioning `/api/v1` | Backend listo para escalar horizontalmente con observabilidad SRE |
+| **01** | [01-ETAPA-MODELO-SAAS-Y-MIGRACION-DATOS.md](./01-ETAPA-MODELO-SAAS-Y-MIGRACION-DATOS.md) | Tablas SaaS (`plan`, `tenant`, `tenant_user`, `tenant_invitation`), migrar `role_slug` → `role_id`, backfill batcheado del Tenant #1 e índices `CONCURRENTLY` | Migración Alembic no-bloqueante con datos reales intactos bajo Tenant #1 + prueba cronometrada |
+| **01B (1.5)** | [01B-ETAPA-UNIT-OF-WORK-Y-TRANSACCIONES.md](./01B-ETAPA-UNIT-OF-WORK-Y-TRANSACCIONES.md) | **UnitOfWork**: frontera de 1 transacción por caso de uso, eliminar `commit()` internos en `BaseRepository` y unificar `atomic()` | Ningún repositorio hace `commit()` propio; `SET LOCAL` sobrevive durante todo el request |
+| **02** | [02-ETAPA-AISLAMIENTO-TENANT-ORM-Y-RLS.md](./02-ETAPA-AISLAMIENTO-TENANT-ORM-Y-RLS.md) | `TenantContext` (`ContextVar`), `after_begin` + `do_orm_execute` (SELECT + **Bulk UPDATE/DELETE**) + `before_flush`, PostgreSQL `FORCE RLS`, Startup Guard `BYPASSRLS`, triggers (`tenant_id` inmutable y `audit_log` append-only) y suite PostgreSQL sin Docker | Tests anti-fuga (incluyendo bulk DML) + gate CI de cobertura RLS en PostgreSQL real |
+| **03** | [03-ETAPA-AUTH-ENTERPRISE-Y-SESIONES.md](./03-ETAPA-AUTH-ENTERPRISE-Y-SESIONES.md) | Login por email (compatible username legacy), `switch-tenant`, `refresh_token` con `FOR UPDATE` + familia + preservación de `tenant_id`, invitaciones single-use atómicas y cifrado MFA separado | Flujo multi-tenant concurrente sin race conditions ni pérdida de contexto al rotar |
+| **04** | [04-ETAPA-RBAC-Y-PLAN-GATING.md](./04-ETAPA-RBAC-Y-PLAN-GATING.md) | Roles globales + custom por tenant (`tenant_user_role`), `X-Active-Role` como intersección estricta, `scope_all` en repositorio, `PlanGuard`, `PaymentState` y `QuotaService` con locks | Tenant Free/Suspendido recibe 403/402; `scope_all=False` filtra en repositorio |
+| **05** | [05-ETAPA-MODULOS-COMERCIO-CLEAN-ARCH.md](./05-ETAPA-MODULOS-COMERCIO-CLEAN-ARCH.md) | `commerce` (folio por tenant con lock explícito, **Idempotency-Key en ventas POS**, `assert_same_tenant`, catálogo público por `tenant_slug`, Copiloto IA con cuota), `media`, `tasks` y Outbox Transaccional | Operación comercial multi-empresa segura frente a reintentos y sin acoplamiento |
+| **06** | [06-ETAPA-PRODUCCION-REDIS-COLAS-OBSERVABILIDAD.md](./06-ETAPA-PRODUCCION-REDIS-COLAS-OBSERVABILIDAD.md) | Redis distribuido (compatible `--workers 2`), caché + invalidación, rate limit por `tenant_id`, colas `ARQ`/`Taskiq` procesando Outbox/emails, SRE (`/health/ready`, `structlog`) y `/api/v1` | Backend escalable horizontalmente con observabilidad SRE |
+| **07** | [07-ETAPA-OFFBOARDING-Y-AUDITORIA-PLATAFORMA.md](./07-ETAPA-OFFBOARDING-Y-AUDITORIA-PLATAFORMA.md) | Exportación de datos del tenant, offboarding / retención / purga controlada, panel y auditoría inmutable de acciones de `is_platform_admin` | Ciclo de vida completo SaaS y cumplimiento operativo |
+| **ADRs** | [08-ADRS.md](./08-ADRS.md) | Architecture Decision Records (formato MADR) de las decisiones estructurales clave | Trazabilidad histórica de decisiones técnicas |
 
 ---
 
-## 4. Clasificación Completa de las 23 Tablas Actuales + Nuevas Tablas SaaS
+## 4. Inventario Exacto de las 23 Tablas Actuales + Nuevas Tablas SaaS
 
-Para no dejar ni una tabla sin gobierno claro, esta es la clasificación exacta del esquema actual de `uyuni-backend-py`:
+### A. Tablas Nuevas (Core SaaS)
+| Tabla | Scope | Etapa | Propósito |
+|---|---|---|---|
+| `plan` | Global | 01 | Tiers comerciales (`Free`, `Pro`, `Enterprise`), `max_users`, `max_products`, `storage_limit_mb`, `max_ai_queries_month`, `module_access` (JSONB) |
+| `tenant` | Global | 01 | Cada emprendimiento cliente (`name`, `slug`, `plan_id`, `payment_state`, `subscription_start`, `subscription_end`, `settings`) |
+| `tenant_user` | Tenant (`tenant_id` NOT NULL + RLS) | 01 | Membresía del usuario en un tenant (`tenant_id`, `user_id`, `is_owner`, `is_active`, `joined_at`) |
+| `tenant_invitation` | Tenant (`tenant_id` NOT NULL + RLS) | 01 | Invitaciones pendientes por email (`token_hash`, `expires_at`, `accepted_at`) |
+| `refresh_token` | Global (con `tenant_id` nullable) | 03 | Rotación segura con `FOR UPDATE`, detección de reuso (`replaced_by_id`) y preservación de `tenant_id` |
+| `idempotency_record` | Tenant (`tenant_id` NOT NULL + RLS) | 05 | Persistencia de respuestas idempotentes para `POST /commerce/sales` y mutaciones críticas |
 
-### A. Tablas Nuevas (Core SaaS — Etapa 1 y 3)
-| Tabla | Scope | Propósito |
-|---|---|---|
-| `plan` | Global | Tiers comerciales (`Free`, `Pro`, `Enterprise`), `max_users`, `storage_limit`, `max_ai_queries`, `module_access` (JSONB), precio |
-| `tenant` | Global | Cada emprendimiento cliente (`name`, `slug`, `plan_id`, `payment_state`, `subscription_start`, `subscription_end`, `settings`) |
-| `tenant_user` | Tenant (`tenant_id` NOT NULL + RLS) | Membresía del usuario en un tenant (`tenant_id`, `user_id`, `is_active`, `joined_at`) |
-| `tenant_invitation` | Tenant (`tenant_id` NOT NULL + RLS) | Invitaciones pendientes por email con token firmado y expiración |
-| `refresh_token` | Global (con `tenant_id` nullable) | Rotación segura, detección de reuso (`replaced_by_id`) y preservación del tenant activo |
+### B. Tablas Existentes — 3 Globales (sin `tenant_id`)
+- `user`: identidad única global + `is_platform_admin` + `email` obligatorio (manteniendo `username` legacy temporal).
+- `module_group`, `module`: catálogo maestro de módulos del sistema sincronizado por `manifest.py`.
 
-### B. Tablas Existentes Globales / Híbridas
-| Tabla actual | Clasificación Objetivo | Cambio Necesario |
-|---|---|---|
-| `user` | **Global** | Mantener identidad única global; agregar `is_platform_admin`; hacer `email` clave principal de login manteniendo `username` opcional/legacy |
-| `module_group`, `module` | **Global** | Catálogo maestro de módulos del sistema (sincronizado por `manifest.py`) |
-| `role`, `role_module` | **Híbrida** (`tenant_id` nullable) | `tenant_id IS NULL` = roles base del sistema (`Admin`, `Empleado`, `Auditor`, protegidos); `tenant_id = X` = roles custom del tenant |
-| `audit_log` | **Híbrida** (`tenant_id` nullable) | Agregar `tenant_id` e índices `(tenant_id, timestamp)` + protección append-only; `NULL` solo para eventos pre-auth/plataforma |
+### C. Tablas Existentes — 4 Híbridas (`tenant_id` nullable)
+- `role`, `role_module`: `tenant_id IS NULL` = roles base del sistema (`is_system=True`); `tenant_id = X` = roles custom del emprendimiento. **En Etapa 1 se migra la FK `role_slug` → `role_id`**.
+- `audit_log`: auditoría CDC con `tenant_id` nullable (eventos pre-auth/plataforma) + protección **append-only** real en DB (`REVOKE UPDATE, DELETE` + trigger).
+- `user_log_login`: bitácora de intentos de login (`tenant_id` nullable porque un intento fallido ocurre antes de resolver el tenant).
 
-### C. Tablas Existentes Estrictamente Tenant-Scoped (`tenant_id NOT NULL` + RLS)
-| Módulo | Tablas | Notas Críticas de Migración |
-|---|---|---|
-| **Core / Auth** | `user_role` (evoluciona a `tenant_user_role`), `user_log_login`, `user_revoked_token`, `pending_asset_deletion` | `user_role` debe ligarse al `tenant_id` (o `tenant_user_id`) para que un usuario sea Admin en su empresa A y Lector en la empresa B |
-| **Tasks** | `task` | Agregar `tenant_id` + índice `(tenant_id, created_by_id)` para `scope_all` |
-| **Commerce** | `commerce_category`, `commerce_channel`, `commerce_storage_location`, `commerce_investment_round`, `commerce_batch`, `commerce_product_master`, `commerce_product_master_image`, `commerce_product_master_external_link`, `commerce_product`, `commerce_sale_number_sequence`, `commerce_sale`, `commerce_sale_item` | **Crítico**: `commerce_sale_number_sequence` pasa a ser secuencia por `(tenant_id, name)` y `sale_number` único por `(tenant_id, sale_number)`. Todos los `UNIQUE` globales (`sku`, `code`, `name`) pasan a ser únicos parciales por `(tenant_id, campo) WHERE is_active = true` |
+### D. Tablas Existentes — 16 Estrictamente Tenant-Scoped (`tenant_id NOT NULL` + RLS + `FORCE RLS`)
+1. `user_role` → evoluciona a `tenant_user_role` (Etapa 1 / 4)
+2. `user_revoked_token`
+3. `pending_asset_deletion`
+4. `task`
+5–16. **12 tablas de `commerce_*`**: `commerce_category`, `commerce_channel`, `commerce_storage_location`, `commerce_investment_round`, `commerce_batch`, `commerce_product_master`, `commerce_product_master_image`, `commerce_product_master_external_link`, `commerce_product`, `commerce_sale_number_sequence` (PK compuesta `(tenant_id, name)`), `commerce_sale`, `commerce_sale_item`.
 
----
-
-## 5. Qué Mejoramos Respecto al Prototipo de NestJS
-
-| Aspecto | Qué tenía `uyuni-backend-nestjs-saas` | Cómo lo mejoramos en `uyuni-backend-py` |
-|---|---|---|
-| **Caché de `TenantGuard` y RBAC** | `Map` local en memoria (se desincroniza con >1 réplica) | **Redis** con TTL corto + invalidación inmediata por evento interno cuando cambia rol o membresía |
-| **Refresh Token Rotation** | Al rotar tomaba `activeMemberships[0]` y perdía el tenant cambiado con `switchTenantContext` | Guardar `tenant_id` en `refresh_token` y validarlo al rotar |
-| **CDC Transaccional** | En modelos tenant-scoped corría fuera de la transacción de escritura | Mantener `after_flush` de SQLAlchemy (`app/core/audit/hooks.py`) dentro de la **misma transacción** |
-| **Feature Gating por Plan** | Definido en Constitución, sin Guard implementado | Implementar `PlanGuard` + `PaymentState` desde la Etapa 4 |
-| **Idempotencia** | Definida en Constitución, sin implementar | Implementar `Idempotency-Key` en Etapa 6 antes de escalar ventas/cobros |
-| **Validación de RLS en CI** | Política RLS escrita a mano por migración | Test automático en Pytest que verifica que **100% de tablas con `tenant_id`** tengan `rowsecurity = true` y `FORCE ROW LEVEL SECURITY` |
+*(Verificación: `3 globales + 4 híbridas + 16 estrictas = 23 tablas exactas` del esquema actual).*
 
 ---
 
-## 6. Reglas de Oro Durante Toda la Implementación
+## 5. Reglas de Oro Durante Toda la Implementación
 
-1. **Nunca romper producción**: Toda etapa debe dejar el flujo de tu negocio actual (`Tenant #1`) 100% operativo y con los tests existentes en verde.
-2. **Prohibido SQLite para probar RLS**: Los tests unitarios rápidos siguen en SQLite in-memory, pero **todo test de aislamiento, RLS, locks y `pg_trgm` corre contra PostgreSQL real** vía `TEST_DATABASE_URL` (PostgreSQL local `uyuni_test` o branch de Neon en dev, y `services: postgres:16` gratis en GitHub Actions, sin requerir Docker en tu PC ni en el VPS).
+1. **Nunca romper producción**: Toda etapa debe dejar el flujo de tu negocio actual (`Tenant #1`) 100% operativo, contar con un **Rollback Runbook** explícito y mantener los tests en verde.
+2. **Prohibido SQLite para probar RLS/Locks**: Los tests unitarios rápidos siguen en SQLite in-memory, pero **todo test de aislamiento, bulk DML, RLS, locks y `pg_trgm` corre contra PostgreSQL real** vía `TEST_DATABASE_URL` (PostgreSQL local `uyuni_test` o Neon branch en dev, y `services: postgres:16` en GitHub Actions con rol **sin `SUPERUSER` ni `BYPASSRLS`**, sin requerir Docker en tu PC ni en el VPS).
 3. **Un PR / cambio por etapa**: No mezclar migración de datos con cambios de auth o refactors de comercio en el mismo paso.
-4. **Respetar `AGENTS.md`**: Prefijo `venv/bin/...`, nombres de tablas en singular, `BaseFilterParams` / `FilterSpec` sin duplicar lógica, Alembic para todo cambio de esquema y `structlog` para trazabilidad.
+4. **Respetar `AGENTS.md`**: Prefijo `venv/bin/...`, nombres de tablas en singular, `BaseFilterParams` / `FilterSpec` sin duplicar lógica, Alembic para todo cambio de esquema (`MIGRATION_DATABASE_URL` para DDL vs `DATABASE_URL` con rol limitado en runtime) y `structlog` para trazabilidad.

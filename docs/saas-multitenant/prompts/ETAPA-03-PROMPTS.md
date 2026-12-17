@@ -9,33 +9,30 @@ Trabaja en `/opt/uyuni/uyuni-backend-py` implementando ÚNICAMENTE la **Etapa 3*
 
 ### Lectura obligatoria antes de escribir código
 1. Lee `AGENTS.md` y `docs/saas-multitenant/03-ETAPA-AUTH-ENTERPRISE-Y-SESIONES.md`.
-2. Inspecciona `app/auth/` completo (`routers.py`, `service.py`, `schemas.py`, `utils.py`, `dependencies.py`) y `app/models/user.py`.
+2. Inspecciona `app/auth/` completo (`routers.py`, `service.py`, `schemas.py`, `utils.py`, `dependencies.py`), `app/models/user.py` y `app/core/config.py`.
 
 ### Alcance exacto de esta Etapa 3
 1. **Tabla y modelo `refresh_token` (Alembic + import en `alembic/env.py`)**:
-   - Columnas: `id`, `user_id`, `tenant_id` (nullable para platform admins), `token_hash` (SHA-256 indexado), `is_revoked`, `expires_at`, `replaced_by_id` (self-FK), `ip_address`, `user_agent`, `created_at`.
-   - Mantener compatibilidad limpia o migrar el flujo actual de `user_revoked_token`.
+   - Columnas: `id`, `user_id`, `tenant_id` (nullable), `token_hash` (SHA-256 indexado), `is_revoked`, `expires_at`, `replaced_by_id` (self-FK), `ip_address`, `user_agent`, `created_at`.
 2. **Login Multi-Tenant (`POST /api/auth/login`)**:
-   - Autenticar por `email` (manteniendo soporte temporal de `username` para no romper tu cliente actual en producción).
-   - Mantener lockout tras 5 intentos fallidos (`failed_login_attempts`, `locked_until`) y registro en `user_log_login` (con `tenant_id` si aplica).
-   - Consultar membresías activas en `tenant_user` JOIN `tenant`, seleccionar `initial_tenant_id` (o `preferred_tenant_slug`), generar `access_token` (claims: `sub`, `email`, `tenant_id`, `is_platform_admin`, `mfa_verified`, `jti`) y `refresh_token`.
-   - Devolver `access_token`, `refresh_token`, `user`, `active_tenant` y `tenants[]`.
+   - Autenticar por `email` (manteniendo compatibilidad temporal con `username`).
+   - Lockout tras 5 intentos fallidos persistiendo el contador aunque retorne `401`, y bitácora en `user_log_login` (`tenant_id` nullable en fallos).
+   - Emitir `access_token` (`sub`, `email`, `tenant_id`, `is_platform_admin`, `mfa_verified`, `jti`) + `refresh_token` ligado a `(user_id, initial_tenant_id)`.
 3. **Cambio de contexto (`POST /api/auth/switch-tenant`)**:
-   - Validar membresía activa en `tenant_user` y `tenant.is_active == True` para el `tenant_id` destino.
-   - Emitir nuevo `access_token` con el nuevo `tenant_id` y actualizar/rotar el `refresh_token` asociado a ese nuevo `tenant_id`.
-4. **Refresh Rotation con preservación de `tenant_id` (`POST /api/auth/refresh`)**:
-   - **CRÍTICO**: Preservar el `tenant_id` guardado en el `refresh_token` (nunca resetear al primer tenant de la lista).
-   - Validar que `tenant_user.is_active` y `tenant.is_active` sigan activos al momento de rotar.
-   - Si el `refresh_token` presentado ya estaba `is_revoked == True`: detectar reuso, revocar toda la familia/sesiones activas afectadas, registrar en `audit_log` y devolver `401`.
-5. **Logout (`POST /api/auth/logout` y `POST /api/auth/logout-all`)**: revocar token actual o todas las sesiones del usuario.
-6. **Invitaciones (`POST /api/tenancy/invitations`, `POST /api/auth/accept-invitation`)**:
-   - Generación de token aleatorio guardado como `token_hash` (SHA-256) con expiración.
-   - Aceptación tanto para usuario nuevo (crea `user` + `tenant_user`) como para usuario ya existente (crea `tenant_user` en el nuevo emprendimiento).
-7. **Tests completos**: login multi-tenant, `switch-tenant` + `/refresh` manteniendo el Tenant B, detección de reuso de refresh token, lockout, usuario desactivado en `tenant_user` bloqueado en `/refresh`, aceptación de invitaciones (usuario nuevo y existente).
+   - Validar membresía activa en `tenant_user` y `tenant.is_active == True`, emitir nuevo `access_token` y actualizar/rotar `refresh_token` con el nuevo `tenant_id`.
+4. **Rotación Atómica de Refresh Token (`POST /api/auth/refresh`)**:
+   - **CRÍTICO**: Preservar el `tenant_id` del `refresh_token` actual.
+   - Bloquear la fila (`with_for_update()`) dentro de la transacción para evitar race conditions en llamadas `/refresh` concurrentes.
+   - Validar que `tenant_user.is_active` y `tenant.is_active` sigan activos; si `is_revoked == True`, revocar toda la familia, auditar en `audit_log` y responder `401`.
+5. **Logout (`POST /api/auth/logout`, `POST /api/auth/logout-all`)**.
+6. **Invitaciones Single-Use Atómicas (`POST /api/tenancy/invitations`, `POST /api/auth/accept-invitation`)**:
+   - Guardar solo `token_hash` (SHA-256) y consumir la invitación atómicamente (`UPDATE ... WHERE accepted_at IS NULL AND expires_at > now() RETURNING ...` + comparación constant-time si aplica) para usuario nuevo o existente.
+7. **Configuración MFA futura**: declarar `APP_ENCRYPTION_KEY: str | None = None` en `app/core/config.py` (`Settings`) y `.env.example` (separada de `SECRET_KEY`) para futuro cifrado de secretos TOTP (`mfa_secret_encrypted`).
+8. **Tests completos**: preservación de `tenant_id` en `/refresh`, concurrencia en `/refresh`, detección de reuso, lockout persistente, usuario desactivado bloqueado, invitación single-use.
 
 ### Restricciones
-- NO implementes aún `PlanGuard` ni RBAC por tenant completo (Etapa 4), aunque prepara los modelos/hooks limpiamente.
-- NO almacenes tokens en texto plano en DB ni los loguees en `structlog`.
+- NO implementes aún `PlanGuard` ni CRUD completo de roles custom (Etapa 4).
+- NO guardes tokens en texto plano ni los loguees.
 
 ### Validación obligatoria al terminar
 - `venv/bin/pytest tests/ -q --tb=short --disable-warnings`
@@ -48,29 +45,29 @@ Trabaja en `/opt/uyuni/uyuni-backend-py` implementando ÚNICAMENTE la **Etapa 3*
 ## Prompt 2 — Code Review & Auditoría (Copiar en un Chat B nuevo)
 
 ```text
-Actúa como **Security & Auth Reviewer** en `/opt/uyuni/uyuni-backend-py`. Audita la implementación de la **Etapa 3** sin editar código aún.
+Actúa como **Security & Auth Reviewer** en `/opt/uyuni/uyuni-backend-py`. Audita la **Etapa 3** sin editar código todavía.
 
 ### Documentos de referencia
 - `AGENTS.md`
 - `docs/saas-multitenant/03-ETAPA-AUTH-ENTERPRISE-Y-SESIONES.md`
 
 ### Checklist estricto de Auditoría (Etapa 3)
-1. **Bug clásico de `switch-tenant` + `/refresh`**:
-   - Verifica en código y tests: si un usuario pertenece a Tenant A y Tenant B, hace `switch-tenant` a Tenant B y luego llama `/refresh`, ¿el nuevo `access_token` sigue teniendo `tenant_id = Tenant B`?
-2. **Seguridad de Tokens y Sesiones**:
-   - ¿Se guarda solo `SHA-256` (`token_hash`) del `refresh_token` y del token de invitación (nunca en texto plano)?
-   - ¿Al detectar reuso de un `refresh_token` ya revocado se invalida toda la cadena/familia de tokens?
-   - ¿Al desactivar a un usuario en `tenant_user`, el endpoint `/refresh` falla aunque el `refresh_token` no haya expirado?
+1. **Preservación de Contexto y Race Conditions**:
+   - ¿`switch-tenant` → `/refresh` conserva el `tenant_id` del tenant destino?
+   - ¿`/refresh` bloquea la fila (`with_for_update()`) evitando que 2 peticiones paralelas giren el mismo token?
+2. **Invitaciones y Tokens Single-Use**:
+   - ¿Los tokens se almacenan solo como hash SHA-256?
+   - ¿`accept-invitation` consume el registro de forma atómica (impidiendo doble aceptación concurrente)?
 3. **Lockout y Enumeración**:
-   - ¿El login devuelve un mensaje genérico (`Invalid credentials`) tanto si el email no existe como si el password falla, evitando enumeración de usuarios?
-   - ¿El incremento de `failed_login_attempts` y `locked_until` es seguro frente a concurrencia?
-4. **Compatibilidad**:
-   - ¿Los usuarios existentes del Tenant #1 siguen autenticando sin problemas?
+   - ¿El login retorna error genérico (`Invalid credentials`) sin filtrar si el email existe?
+   - ¿El incremento de intentos fallidos persiste bajo UnitOfWork aunque retorne `401`?
+4. **Separación de Llaves**:
+   - ¿La futura clave de cifrado de secretos (`APP_ENCRYPTION_KEY`) está separada de la clave JWT?
 5. **Verificación**:
    - Ejecuta `venv/bin/pytest`, `venv/bin/mypy app/ --ignore-missing-imports` y `venv/bin/ruff check`.
 
 ### Formato de salida
 - **Estado**: `APROBADO` o `RECHAZADO`
-- **Blockers / Riesgos de seguridad**
-- **Resultados exactos de los checks**
+- **Blockers / Riesgos**
+- **Resultados exactos de checks**
 ```

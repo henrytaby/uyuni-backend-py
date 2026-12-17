@@ -1,4 +1,4 @@
-# Prompts — Etapa 5: Adaptación de Módulos (`commerce`, `core`, `tasks`) y Clean Architecture
+# Prompts — Etapa 5: Adaptación de Módulos (`commerce`, `core`, `tasks`) e Idempotencia POS
 
 ---
 
@@ -9,38 +9,30 @@ Trabaja en `/opt/uyuni/uyuni-backend-py` implementando ÚNICAMENTE la **Etapa 5*
 
 ### Lectura obligatoria antes de escribir código
 1. Lee `AGENTS.md` y `docs/saas-multitenant/05-ETAPA-MODULOS-COMERCIO-CLEAN-ARCH.md`.
-2. Inspecciona los módulos actuales:
-   - `app/modules/commerce/` (`sales`, `products`, `product_masters`, `batches`, `rounds`, `categories`, `channels`, `storage_locations`, `assistant`)
-   - `app/modules/core/` (`media`, `catalogs`, `users`)
-   - `app/modules/tasks/`
-   - `scripts/sync_siger.py` y `scripts/sync_sheets_novabox.py`
+2. Inspecciona `app/modules/commerce/` (`sales`, `products`, `product_masters`, `batches`, `rounds`, `categories`, `channels`, `storage_locations`, `assistant`), `app/modules/core/` (`media`, `catalogs`), `app/modules/tasks/` y `app/core/storage/asset_deletion.py`.
 
 ### Alcance exacto de esta Etapa 5
-1. **`commerce/sales`**:
-   - Actualizar generador de correlativo `SaleNumberSequence` para usar PK compuesta `(tenant_id, name)` de modo que cada tenant tenga su propia secuencia `#1, #2, #3...` y el Tenant #1 conserve su contador actual.
-   - Mantener atomicidad en ventas, regla de tri-precio (`published_price`, `minimum_price`, `official_price`), control de caja y actualización de stock dentro del tenant.
-   - Emitir evento de dominio interno (`SaleCompletedEvent`) tras confirmar venta para desacoplar efectos secundarios.
-2. **Validación Cross-Tenant de Relaciones y Cuotas en `commerce`**:
-   - Validar en servicios que las FKs relacionadas (`batch_id`, `category_id`, `channel_id`, `storage_location_id`, `round_id`, `product_master_id`) pertenezcan al tenant activo devolviendo `404/400` limpio en lugar de `IntegrityError` crudo.
-   - Integrar `QuotaService.check_product_quota` al crear SKUs y `require_plan_module(...)` en los routers correspondientes (`rounds`, `batches`, `assistant_ai`, etc.).
+1. **`commerce/sales` — Folio con Lock explícito + Idempotency-Key (Fix B5)**:
+   - Actualizar `SaleNumberSequence` a PK compuesta `(tenant_id, name)` usando `SELECT ... FOR UPDATE` (o `pg_advisory_xact_lock`) dentro del UnitOfWork para garantizar correlativos únicos por tenant sin carreras (conservando `last_value` del Tenant #1).
+   - Crear modelo y migración Alembic (con RLS + `FORCE RLS`) para `idempotency_record` (`tenant_id`, `user_id`, `method`, `path`, `idempotency_key`, `request_hash`, `status`, `response_status`, `response_body`, `expires_at`).
+   - Implementar dependency de idempotencia en `POST /commerce/sales` (y mutaciones críticas) usando reserva atómica por `UNIQUE` + `begin_nested()` (SAVEPOINT) capturando `IntegrityError` (no `SELECT FOR UPDATE` sobre fila inexistente): `409` si existe `IN_PROGRESS`, `422` si cambia `request_hash`, y replay exacto si ya está `COMPLETED`.
+2. **Helper DRY `assert_same_tenant` (`app/core/tenancy/validators.py`)**:
+   - Helper reutilizable para validar FKs relacionadas (`batch_id`, `category_id`, `channel_id`, `storage_location_id`, `round_id`, `product_master_id`) dentro del tenant activo devolviendo `404/400` limpio.
+   - Aplicar `QuotaService.check_product_quota` y `require_plan_module(...)` en los submódulos correspondientes.
 3. **Catálogo Público por `tenant_slug`**:
-   - Exponer rutas públicas de solo lectura bajo `/api/public/{tenant_slug}/catalog` (resolviendo `tenant_id` únicamente desde `tenant_slug` activo, exponiendo solo ítems `is_public=True` e `is_active=True`).
-4. **Copiloto Comercial IA (`commerce/assistant`)**:
-   - Aislar estrictamente la búsqueda de los 35 candidatos al `tenant_id` activo, usar `tenant.name` / configuración en el prompt, aplicar `require_plan_module("assistant_ai")` y `QuotaService.check_ai_quota`.
-5. **Medios (`core/media`) y Catálogos (`core/catalogs`) y `tasks`**:
-   - Guardar archivos en Cloudinary bajo carpeta `uyuni/{tenant_id}/...`, registrar tamaño en bytes y validar `QuotaService.check_storage_quota`.
-   - Propagar `tenant_id` en `pending_asset_deletion`.
-   - Verificar que `GET /api/catalogs/{name}` y `POST /api/catalogs/bulk` devuelvan únicamente datos del tenant activo.
-   - Asegurar `tasks` scopenadas por `tenant_id` y `scope_all`.
-6. **Scripts ETL (`scripts/sync_siger.py`, `scripts/sync_sheets_novabox.py`)**:
-   - Requerir parámetro `--tenant-slug` / `--tenant-id` para inicializar `TenantContext` antes de ejecutar cualquier sincronización.
-7. **Clean Architecture & SOLID pragmático**:
-   - Extraer lógica pura de negocio (cálculo de punto de equilibrio de `batches`, validación de tri-precio de `sales`, comparación de cuotas) a helpers/objetos de dominio sin dependencia ORM para test unitario rápido.
-   - Introducir `typing.Protocol` para puertos externos (IA, almacenamiento) y un bus de eventos interno ligero (`app/core/events/`).
+   - Endpoints solo lectura `/api/public/{tenant_slug}/catalog` resolviendo `tenant_id` exclusivamente desde `tenant_slug` activo, filtrando `is_public=True` e `is_active=True` y excluyendo campos sensibles (`cost_price`, `minimum_price`).
+4. **Copiloto IA (`commerce/assistant`), `core/media`, `core/catalogs` y `tasks`**:
+   - Aislar pool de 35 candidatos al `tenant_id` activo + `require_plan_module("assistant_ai")` + `QuotaService.check_ai_quota`.
+   - En `core/media`: ruta Cloudinary `uyuni/{tenant_id}/...`, guardar tamaño en bytes, `QuotaService.check_storage_quota` y `tenant_id` en `pending_asset_deletion`.
+   - Verificar `catalogs` (`/api/catalogs/bulk`) y `tasks` (`tenant_id` + `scope_all`).
+   - En `scripts/sync_siger.py` (si sigue vigente), exigir `--tenant-slug`/`--tenant-id`; eliminar o archivar `scripts/sync_sheets_novabox.py` y referencias residuales para que nadie lo ejecute sin `TenantContext`.
+5. **Clean Architecture & Outbox Transaccional**:
+   - Extraer cálculos puros (tri-precio, punto de equilibrio) fuera de servicios/ORM para unit testing rápido.
+   - Definir `typing.Protocol` para puertos externos (IA, storage, mailer) y usar **Outbox Transaccional** en la misma transacción UnitOfWork para side-effects externos (no Event Bus con commits implícitos).
 
 ### Validación obligatoria al terminar
 - `venv/bin/pytest tests/ -q --tb=short --disable-warnings`
-- Si `TEST_DATABASE_URL` está configurado, correr también `tests/security_pg/`.
+- Si `TEST_DATABASE_URL` está configurado, correr `tests/security_pg/`.
 - `venv/bin/mypy app/ --ignore-missing-imports`
 - `venv/bin/ruff check app/ tests/ && venv/bin/ruff format --check app/ tests/`
 ```
@@ -50,24 +42,26 @@ Trabaja en `/opt/uyuni/uyuni-backend-py` implementando ÚNICAMENTE la **Etapa 5*
 ## Prompt 2 — Code Review & Auditoría (Copiar en un Chat B nuevo)
 
 ```text
-Actúa como **Senior Software Architect & Domain Reviewer** en `/opt/uyuni/uyuni-backend-py`. Audita la implementación de la **Etapa 5** sin modificar código todavía.
+Actúa como **Senior Software Architect & Domain Reviewer** en `/opt/uyuni/uyuni-backend-py`. Audita la **Etapa 5** sin modificar archivos todavía.
 
 ### Documentos de referencia
 - `AGENTS.md`
 - `docs/saas-multitenant/05-ETAPA-MODULOS-COMERCIO-CLEAN-ARCH.md`
 
 ### Checklist estricto de Auditoría (Etapa 5)
-1. **Aislamiento en Dominio Comercial**:
-   - ¿Dos tenants pueden crear ventas simultáneas con el mismo `sale_number` (`#1`) sin colisionar ni afectar el correlativo del Tenant #1?
-   - ¿El Copiloto IA (`assistant`) puede filtrar productos, precios o stock de otro tenant? ¿Respeta `assistant_ai` del Plan y la cuota mensual?
-   - ¿El catálogo público `/api/public/{tenant_slug}/catalog` filtra estrictamente `is_public=True`, `is_active=True` y `tenant_id` del slug, sin permitir escrituras ni fugar datos privados (`minimum_price`, `cost_price`)?
-2. **Medios, Catálogos y Scripts**:
-   - ¿`POST /api/core/media/upload` verifica `storage_limit_mb` y organiza las rutas por `tenant_id`?
-   - ¿`/api/catalogs/bulk` respeta 100% el aislamiento por tenant?
-   - ¿`sync_siger.py` y `sync_sheets_novabox.py` fallan de forma segura si se ejecutan sin `--tenant-slug` / `--tenant-id`?
-3. **Clean Architecture & SOLID**:
-   - ¿No hay lógica de filtros duplicada entre `get_all()` y `count()` (regla #3 de `AGENTS.md`)?
-   - ¿Las reglas puras (tri-precio, punto de equilibrio) están desacopladas del transporte HTTP?
+1. **Fix B5 — Idempotencia POS y Concurrencia de Folios**:
+   - ¿`idempotency_record` está scopenado por `(tenant_id, user_id, method, path, idempotency_key)` y protegido con RLS?
+   - ¿La reserva `IN_PROGRESS` se hace con `INSERT` + `begin_nested()` (SAVEPOINT) capturando `IntegrityError` (en lugar de `SELECT FOR UPDATE` sobre fila inexistente)?
+   - ¿Reintentar `POST /commerce/sales` con mismo `Idempotency-Key` devuelve la respuesta guardada sin duplicar venta ni descontar stock dos veces? ¿Payload diferente retorna `422`?
+   - ¿`SaleNumberSequence` usa lock explícito (`with_for_update` / advisory lock) dentro del UnitOfWork?
+2. **Aislamiento de IA, Catálogo Público y Medios**:
+   - ¿El Copiloto IA consulta únicamente inventario del tenant activo y respeta su cuota mensual?
+   - ¿`/api/public/{tenant_slug}/catalog` oculta `cost_price` y `minimum_price` y solo expone `is_public=True`?
+   - ¿Cloudinary organiza archivos por `tenant_id` y verifica `storage_limit_mb`?
+   - ¿`scripts/sync_siger.py` exige `--tenant-slug`/`--tenant-id` y se eliminó/archivó `scripts/sync_sheets_novabox.py`?
+3. **SOLID / DRY / Outbox**:
+   - ¿Se usa el helper reutilizable `assert_same_tenant` en lugar de duplicar validaciones FK en cada servicio?
+   - ¿Los side-effects asíncronos quedan en Outbox dentro del mismo UnitOfWork sin commits implícitos en handlers?
 4. **Verificación**:
    - Ejecuta `venv/bin/pytest`, `venv/bin/mypy app/ --ignore-missing-imports` y `venv/bin/ruff check`.
 

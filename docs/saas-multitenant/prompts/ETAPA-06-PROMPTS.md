@@ -1,4 +1,4 @@
-# Prompts — Etapa 6: Hardening Enterprise (Redis, Idempotencia, Colas y SRE)
+# Prompts — Etapa 6: Hardening Enterprise (Redis, Colas, Observabilidad y Versionado)
 
 ---
 
@@ -12,27 +12,22 @@ Trabaja en `/opt/uyuni/uyuni-backend-py` implementando ÚNICAMENTE la **Etapa 6*
 2. Inspecciona `app/core/config.py`, `app/core/logging.py`, `app/core/tenancy/guards.py`, `app/auth/permissions.py`, `app/core/storage/asset_deletion.py`, `app/main.py`, `Dockerfile` y `render.yaml`.
 
 ### Alcance exacto de esta Etapa 6
-1. **Redis Centralizado (compatible con `--workers 2` y fallback gracioso si `REDIS_URL` no está configurado en local/test)**:
-   - Cliente Redis (`redis.asyncio` / `redis`) en `app/core/cache/`.
-   - Mover caché de membresías (`TenantGuard`) y permisos efectivos (`PermissionChecker`) a Redis con invalidación inmediata al modificar `tenant_user`, `tenant_user_role`, `role` o `role_module` (vía eventos del EventBus de Etapa 5).
-   - Rate Limiting distribuido sobre Redis: por IP+email en `/auth/login`, y por `tenant_id` escalado según `plan.tier_level` en endpoints autenticados.
-2. **Idempotencia (`Idempotency-Key`)**:
-   - Implementar middleware/dependency de idempotencia respaldado en Redis (y/o tabla fallback) para mutaciones críticas: `POST .../commerce/sales`, `POST .../tenancy/invitations` y endpoints de alta/plan de tenants.
-   - Validar conflictos de payload (`422`), ejecución concurrente (`409`) y replay exacto de respuesta en reintentos con el mismo `Idempotency-Key`.
-3. **Colas Asíncronas (`ARQ` o `Taskiq` sobre Redis)**:
-   - Worker separado ejecutable en `systemd` para:
-     - Procesar `pending_asset_deletion` en Cloudinary.
-     - Envío de emails de invitación / notificaciones.
-     - Limpieza periódica de `refresh_token` expirados.
-4. **Observabilidad SRE y Health Probes**:
-   - Enriquecer `structlog` con `request_id`, `tenant_id`, `user_id` y redacción estricta de secretos (`password`, `token`, `refresh_token`, `api_key`).
-   - Exponer `GET /health/live` (200 sin DB) y `GET /health/ready` (verifica Postgres `SELECT 1` + Redis `PING` si habilitado, 503 si falla), manteniendo `/health` compatible con `render.yaml`.
-5. **API Versioning (`/api/v1`)**:
-   - Exponer routers bajo `/api/v1/...` manteniendo compatibilidad temporal con `/api/...` (con header `Deprecation: true`) para no romper clientes actuales durante la transición.
-6. **Tests**:
-   - Idempotencia en ventas (doble POST con mismo `Idempotency-Key` no vende ni cobra dos veces; payload distinto da `422`).
-   - Invalidación de caché al revocar membresía o cambiar rol.
-   - `/health/live` y `/health/ready`.
+1. **Redis Centralizado (`app/core/cache/`) compatible con `--workers 2`**:
+   - Declarar `REDIS_URL: str | None = None` en `app/core/config.py` (`Settings`) y `.env.example`.
+   - Cliente Redis (`redis.asyncio` / `redis`) con degradación segura a PostgreSQL si `REDIS_URL` no está configurado o si Redis no responde momentáneamente (**nunca fail-open** en seguridad).
+   - Distribuir caché de `TenantGuard` y `PermissionChecker` en Redis con invalidación inmediata ante cambios de membresía, rol o permisos.
+   - Rate Limiting distribuido en Redis: por IP+email en `/auth/login`, y por `tenant_id` escalado según `plan.tier_level` en endpoints autenticados.
+2. **Worker de Colas (`ARQ` o `Taskiq`) consumiendo Outbox**:
+   - Procesar `pending_asset_deletion` en Cloudinary, envío de emails pendientes y limpieza periódica (`cron`) de `refresh_token` e `idempotency_record` expirados.
+   - Documentar el servicio `systemd` adicional del worker para Oracle VPS.
+3. **Observabilidad SRE y Health Probes**:
+   - Enriquecer `structlog` con `request_id`, `tenant_id`, `user_id` y redacción estricta de secretos (`password`, `token`, `refresh_token`, `access_token`, `api_key`, `mfa_secret`).
+   - Exponer `GET /health/live` (200 sin DB) y `GET /health/ready` (verifica Postgres `SELECT 1` + Redis `PING` si habilitado, 503 si falla), **manteniendo `GET /health` compatible con `render.yaml`**.
+4. **API Versioning (`/api/v1`) y Config**:
+   - Exponer routers bajo `/api/v1/...` manteniendo compatibilidad temporal en `/api/...` con header `Deprecation: true`.
+   - Actualizar `.env.example` (`REDIS_URL`, `MIGRATION_DATABASE_URL`, `APP_ENCRYPTION_KEY`, etc.) y advertir sobre `BACKEND_CORS_ORIGINS` en `render.yaml`.
+5. **Tests**:
+   - Invalidación de caché de `TenantGuard`/RBAC, degradación segura sin Redis, `/health`, `/health/live`, `/health/ready`, redacción de logs y `/api/v1` + compatibilidad `/api`.
 
 ### Validación obligatoria al terminar
 - `venv/bin/pytest tests/ -q --tb=short --disable-warnings`
@@ -42,33 +37,30 @@ Trabaja en `/opt/uyuni/uyuni-backend-py` implementando ÚNICAMENTE la **Etapa 6*
 
 ---
 
-## Prompt 2 — Code Review & Auditoría Final (Copiar en un Chat B nuevo)
+## Prompt 2 — Code Review & Auditoría (Copiar en un Chat B nuevo)
 
 ```text
-Actúa como **Principal SRE & SaaS Security Reviewer** en `/opt/uyuni/uyuni-backend-py`. Audita la **Etapa 6** y realiza la revisión final de producción sin editar archivos aún.
+Actúa como **Principal SRE & SaaS Security Reviewer** en `/opt/uyuni/uyuni-backend-py`. Audita la **Etapa 6** sin editar archivos aún.
 
 ### Documentos de referencia
 - `AGENTS.md`
-- `docs/saas-multitenant/00-MASTER-PLAN.md`
 - `docs/saas-multitenant/06-ETAPA-PRODUCCION-REDIS-COLAS-OBSERVABILIDAD.md`
 - `Dockerfile` y `render.yaml`
 
-### Checklist estricto de Auditoría Final
-1. **Multi-Worker & Redis (`--workers 2` en `Dockerfile`)**:
-   - ¿Existe algún estado crítico en memoria de proceso que se desincronice entre workers en producción?
-   - ¿La invalidación de caché en Redis ocurre al desactivar un `tenant_user` o cambiar permisos?
-2. **Idempotencia en POS**:
-   - ¿La llave de idempotencia está scopenada por `(tenant_id, user_id, method, path, idempotency_key)` para que dos tenants usando el mismo UUID no colisionen?
-   - ¿Reintentar `POST /commerce/sales` con el mismo `Idempotency-Key` devuelve la venta original sin duplicar `commerce_sale` ni descontar stock dos veces?
-3. **Logging, Secretos y Healthchecks**:
-   - ¿`structlog` redacta passwords, JWTs, refresh tokens y API keys de IA?
-   - ¿`/health` sigue funcionando para `render.yaml` además de `/health/live` y `/health/ready`?
-   - ¿`render.yaml` y `.env.example` documentan todas las nuevas variables (`REDIS_URL`, `MIGRATION_DATABASE_URL`, etc.)?
-4. **Verificación completa**:
-   - Ejecuta `venv/bin/pytest`, `venv/bin/mypy app/ --ignore-missing-imports`, `venv/bin/ruff check` y revisa el workflow `.github/workflows/ci.yml`.
+### Checklist estricto de Auditoría (Etapa 6)
+1. **Multi-Worker (`--workers 2`) y Degradación Segura**:
+   - ¿Queda algún estado crítico de seguridad o caché en memoria local de proceso?
+   - ¿Si Redis falla, `TenantGuard` y `PermissionChecker` consultan PostgreSQL (fail-safe) en lugar de dejar pasar?
+2. **Logs, Secretos y Health Probes**:
+   - ¿`structlog` redacta contraseñas, JWTs, refresh tokens y API keys?
+   - ¿`/health` sigue respondiendo para `render.yaml` + UptimeRobot, además de `/health/live` y `/health/ready`?
+3. **Outbox y Workers**:
+   - ¿Los jobs en background son idempotentes ante reintentos?
+4. **Verificación**:
+   - Ejecuta `venv/bin/pytest`, `venv/bin/mypy app/ --ignore-missing-imports`, `venv/bin/ruff check` y valida `.env.example`.
 
 ### Formato de salida
-- **Estado**: `LISTO PARA PRODUCCIÓN` o `RECHAZADO (pendientes)`
-- **Checklist de despliegue en Oracle Free Tier VPS (systemd + Nginx + Postgres + Redis) y Render**
+- **Estado**: `APROBADO` o `RECHAZADO`
+- **Blockers / Hallazgos**
 - **Resultados exactos de checks**
 ```
