@@ -25,6 +25,8 @@ class Settings(BaseSettings):
 
     # Database
     DATABASE_URL: str
+    # Optional privileged DDL URL for Alembic (falls back to DATABASE_URL).
+    MIGRATION_DATABASE_URL: str | None = None
     SYNC_DATABASE_URL: str | None = None
 
     # Auth

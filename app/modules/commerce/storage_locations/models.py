@@ -3,13 +3,13 @@ from typing import TYPE_CHECKING, List
 from sqlmodel import Field, Relationship
 
 from app.models.base_model import BaseModel
-from app.models.mixins import AuditMixin
+from app.models.mixins import AuditMixin, TenantScopedMixin
 
 if TYPE_CHECKING:
     from app.modules.commerce.product_masters.models import ProductMaster
 
 
-class StorageLocation(BaseModel, AuditMixin, table=True):
+class StorageLocation(BaseModel, AuditMixin, TenantScopedMixin, table=True):
     """Ubicación física o contenedor de exhibición y picking para productos."""
 
     __tablename__ = "commerce_storage_location"

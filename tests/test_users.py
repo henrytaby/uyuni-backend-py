@@ -320,10 +320,14 @@ def test_update_user_rolls_back_fields_and_roles_on_commit_failure(session: Sess
     from app.auth.utils import get_password_hash
     from app.core.exceptions import BadRequestException
     from app.core.manifests import global_manifest_registry
+    from app.models.role import Role
     from app.models.user import User, UserRole
     from app.modules.core.users.service import UserService
 
     global_manifest_registry.sync(session)
+
+    admin_role = session.exec(select(Role).where(Role.slug == "admin")).first()
+    assert admin_role is not None
 
     user = User(
         username="rollback_update",
@@ -335,7 +339,7 @@ def test_update_user_rolls_back_fields_and_roles_on_commit_failure(session: Sess
     session.commit()
     session.refresh(user)
 
-    session.add(UserRole(user_id=user.id, role_slug="admin", is_active=True))
+    session.add(UserRole(user_id=user.id, role_id=admin_role.id, is_active=True))
     session.commit()
 
     service = UserService(session)

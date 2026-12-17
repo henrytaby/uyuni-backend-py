@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, List, Optional
 from sqlmodel import Column, DateTime, Field, Relationship
 
 from app.models.base_model import BaseModel
-from app.models.mixins import AuditMixin
+from app.models.mixins import AuditMixin, TenantMixin, TenantScopedMixin
 from app.util.datetime import get_current_time
 
 if TYPE_CHECKING:
@@ -14,13 +14,18 @@ if TYPE_CHECKING:
 
 class User(BaseModel, AuditMixin, table=True):
     __tablename__ = "user"
-    username: str = Field(index=True, unique=True)
+    # Legacy login identifier. Optional during the transition to email login.
+    username: str | None = Field(default=None, index=True, unique=True)
     email: str = Field(index=True, unique=True)
     first_name: str | None = Field(default=None)
     last_name: str | None = Field(default=None)
     is_verified: bool = Field(default=False)
     is_active: bool = Field(default=True)
     is_superuser: bool = Field(default=False)
+    is_platform_admin: bool = Field(
+        default=False,
+        description="Platform-level (cross-tenant) administrator",
+    )
     password_hash: str = Field(exclude=True)
 
     # Profile & Contact Fields
@@ -62,7 +67,7 @@ class User(BaseModel, AuditMixin, table=True):
         return [r.slug for r in self.roles if r.slug]
 
 
-class UserRole(BaseModel, AuditMixin, table=True):
+class UserRole(BaseModel, AuditMixin, TenantScopedMixin, table=True):
     __tablename__ = "user_role"
     is_active: bool = Field(default=True)
 
@@ -73,11 +78,11 @@ class UserRole(BaseModel, AuditMixin, table=True):
         sa_relationship_kwargs={"foreign_keys": "[UserRole.user_id]"},
     )
 
-    role_slug: str | None = Field(default=None, foreign_key="role.slug")
+    role_id: uuid.UUID = Field(foreign_key="role.id")
     role: Optional["Role"] = Relationship(back_populates="user_roles")
 
 
-class UserRevokedToken(BaseModel, table=True):
+class UserRevokedToken(BaseModel, TenantScopedMixin, table=True):
     __tablename__ = "user_revoked_token"
     token: str = Field(index=True, unique=True)
     user_id: uuid.UUID = Field(index=True)
@@ -88,7 +93,7 @@ class UserRevokedToken(BaseModel, table=True):
     )
 
 
-class UserLogLogin(BaseModel, table=True):
+class UserLogLogin(BaseModel, TenantMixin, table=True):
     __tablename__ = "user_log_login"
     created_at: datetime | None = Field(
         default_factory=get_current_time,

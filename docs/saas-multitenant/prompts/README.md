@@ -1,6 +1,8 @@
 # Kit de Prompts y Seguimiento (Flujo Multi-Chat por Etapas)
 
-Esta carpeta contiene **dos prompts autocontenidos por cada etapa** para trabajar con chats limpios e independientes:
+Esta carpeta contiene **dos prompts autocontenidos por cada etapa** para trabajar con chats limpios e independientes.
+
+> 📘 **¿Primera vez usando este flujo en Git?** Lee primero el **[Manual Paso a Paso de Git](../GIT-WORKFLOW-MANUAL.md)** (explica qué ramas crear, cuándo hacer commit/PR, cómo hacer hotfixes en `main` y el cutover final a producción).
 
 1. **Chat A — Implementación**: Toma el spec de la etapa, lee los archivos actuales, implementa exactamente el alcance de esa etapa y corre `pytest` / `mypy` / `ruff`.
 2. **Chat B — Code Review & Auditoría**: En un chat **nuevo y separado** (sin sesgo de haber escrito el código), audita el `git diff`, migraciones, seguridad/SOLID/RLS contra el checklist y emite `APROBADO` o `RECHAZADO`.

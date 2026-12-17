@@ -1,10 +1,10 @@
 from sqlmodel import Field
 
 from app.models.base_model import BaseModel
-from app.models.mixins import AuditMixin
+from app.models.mixins import AuditMixin, TenantScopedMixin
 
 
-class Task(BaseModel, AuditMixin, table=True):
+class Task(BaseModel, AuditMixin, TenantScopedMixin, table=True):
     """
     Task model that represents a task in the database.
     """

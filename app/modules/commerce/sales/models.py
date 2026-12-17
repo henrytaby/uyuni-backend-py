@@ -4,8 +4,9 @@ from uuid import UUID
 
 from sqlmodel import DateTime, Field, Relationship, SQLModel
 
+from app.core.tenancy.constants import DEFAULT_TENANT_ID
 from app.models.base_model import BaseModel
-from app.models.mixins import AuditMixin
+from app.models.mixins import AuditMixin, TenantScopedMixin
 from app.util.datetime import get_current_time
 
 if TYPE_CHECKING:
@@ -14,15 +15,21 @@ if TYPE_CHECKING:
 
 
 class SaleNumberSequence(SQLModel, table=True):
-    """Contador atómico de folios para motores sin secuencias nativas."""
+    """Contador atómico de folios por tenant (PK compuesta ``tenant_id, name``)."""
 
     __tablename__ = "commerce_sale_number_sequence"
 
+    tenant_id: UUID = Field(
+        default_factory=lambda: DEFAULT_TENANT_ID,
+        foreign_key="tenant.id",
+        primary_key=True,
+        description="Tenant propietario del contador de folios",
+    )
     name: str = Field(primary_key=True, max_length=50)
     last_value: int = Field(default=0)
 
 
-class Sale(BaseModel, AuditMixin, table=True):
+class Sale(BaseModel, AuditMixin, TenantScopedMixin, table=True):
     __tablename__ = "commerce_sale"
 
     sale_number: int = Field(
@@ -120,7 +127,7 @@ class Sale(BaseModel, AuditMixin, table=True):
         return self.channel or ""
 
 
-class SaleItem(BaseModel, AuditMixin, table=True):
+class SaleItem(BaseModel, AuditMixin, TenantScopedMixin, table=True):
     __tablename__ = "commerce_sale_item"
 
     sale_id: UUID = Field(foreign_key="commerce_sale.id", index=True)

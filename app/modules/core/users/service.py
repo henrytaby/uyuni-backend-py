@@ -47,12 +47,15 @@ class UserService:
             validated_roles.append(role_obj)
         return validated_roles
 
-    def _sync_user_roles(self, user_id: UUID, target_role_slugs: list[str]) -> None:
+    def _sync_user_roles(self, user_id: UUID, target_roles: list[Role]) -> None:
         existing_user_roles = self.session.exec(
             select(UserRole).where(UserRole.user_id == user_id)
         ).all()
-        existing_by_slug = {ur.role_slug: ur for ur in existing_user_roles}
-        target_set = set(target_role_slugs)
+        existing_by_slug = {
+            ur.role.slug: ur for ur in existing_user_roles if ur.role is not None
+        }
+        target_by_slug = {role.slug: role for role in target_roles}
+        target_set = set(target_by_slug)
 
         # 1. Deactivate roles that are no longer assigned
         for slug, ur in existing_by_slug.items():
@@ -61,14 +64,14 @@ class UserService:
                 self.session.add(ur)
 
         # 2. Add or re-activate roles in target_set
-        for slug in target_set:
+        for slug, role in target_by_slug.items():
             if slug in existing_by_slug:
                 ur = existing_by_slug[slug]
                 if not ur.is_active:
                     ur.is_active = True
                     self.session.add(ur)
             else:
-                new_ur = UserRole(user_id=user_id, role_slug=slug, is_active=True)
+                new_ur = UserRole(user_id=user_id, role_id=role.id, is_active=True)
                 self.session.add(new_ur)
 
     def create(
@@ -99,7 +102,7 @@ class UserService:
                 self.session.add(
                     UserRole(
                         user_id=created_user.id,
-                        role_slug=role.slug,
+                        role_id=role.id,
                         is_active=True,
                     )
                 )
@@ -154,12 +157,12 @@ class UserService:
 
         # Handle role_slugs synchronization
         sync_roles = False
-        target_role_slugs: list[str] = []
+        validated_target_roles: list[Role] = []
         if "role_slugs" in data_dict:
             sync_roles = True
             raw_slugs = data_dict.pop("role_slugs")
             target_role_slugs = raw_slugs if raw_slugs is not None else []
-            self._validate_role_slugs(target_role_slugs)
+            validated_target_roles = self._validate_role_slugs(target_role_slugs)
 
         with atomic(
             self.session,
@@ -170,7 +173,7 @@ class UserService:
                 return None
 
             if sync_roles:
-                self._sync_user_roles(updated_user.id, target_role_slugs)
+                self._sync_user_roles(updated_user.id, validated_target_roles)
 
         return self.get_by_id(updated_user.id)
 
@@ -179,12 +182,12 @@ class UserService:
         if not user:
             return None
 
-        self._validate_role_slugs([role_slug])
+        role = self._validate_role_slugs([role_slug])[0]
 
         existing = self.session.exec(
             select(UserRole).where(
                 UserRole.user_id == user_id,
-                UserRole.role_slug == role_slug,
+                UserRole.role_id == role.id,
             )
         ).first()
 
@@ -200,7 +203,7 @@ class UserService:
                 self.session.add(
                     UserRole(
                         user_id=user_id,
-                        role_slug=role_slug,
+                        role_id=role.id,
                         is_active=True,
                     )
                 )
@@ -212,10 +215,14 @@ class UserService:
         if not user:
             return None
 
+        role = self.session.exec(select(Role).where(Role.slug == role_slug)).first()
+        if not role:
+            return user
+
         existing = self.session.exec(
             select(UserRole).where(
                 UserRole.user_id == user_id,
-                UserRole.role_slug == role_slug,
+                UserRole.role_id == role.id,
                 UserRole.is_active == True,  # noqa: E712
             )
         ).first()

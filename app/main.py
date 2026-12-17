@@ -59,7 +59,9 @@ Funciones:
 async def lifespan(app: FastAPI):
     # Expose engine via app.state for middleware/endpoints (FastAPI pattern)
     app.state.engine = engine
-    create_db_and_tables()
+    # Schema is managed exclusively by Alembic in production.
+    if settings.ENVIRONMENT.strip().lower() not in {"production", "prod"}:
+        create_db_and_tables()
     register_audit_hooks(engine)
     try:
         with Session(app.state.engine) as session:
