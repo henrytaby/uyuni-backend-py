@@ -4,7 +4,7 @@ from uuid import UUID
 from sqlmodel import Field, Relationship
 
 from app.models.base_model import BaseModel
-from app.models.mixins import AuditMixin
+from app.models.mixins import AuditMixin, TenantScopedMixin
 from app.modules.commerce.product_masters.link_utils import resolve_video_embed
 
 if TYPE_CHECKING:
@@ -13,7 +13,7 @@ if TYPE_CHECKING:
     from app.modules.commerce.storage_locations.models import StorageLocation
 
 
-class ProductMaster(BaseModel, AuditMixin, table=True):
+class ProductMaster(BaseModel, AuditMixin, TenantScopedMixin, table=True):
     __tablename__ = "commerce_product_master"
 
     # Identificación numérica limpia y código de búsqueda
@@ -136,7 +136,7 @@ class ProductMaster(BaseModel, AuditMixin, table=True):
         return None
 
 
-class ProductMasterImage(BaseModel, AuditMixin, table=True):
+class ProductMasterImage(BaseModel, AuditMixin, TenantScopedMixin, table=True):
     __tablename__ = "commerce_product_master_image"
 
     product_master_id: UUID = Field(
@@ -212,7 +212,7 @@ class ProductMasterImage(BaseModel, AuditMixin, table=True):
 ProductImage = ProductMasterImage
 
 
-class ProductMasterExternalLink(BaseModel, AuditMixin, table=True):
+class ProductMasterExternalLink(BaseModel, AuditMixin, TenantScopedMixin, table=True):
     __tablename__ = "commerce_product_master_external_link"
 
     product_master_id: UUID = Field(

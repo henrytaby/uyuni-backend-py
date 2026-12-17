@@ -34,21 +34,21 @@ def create_test_data(session: Session):
 
     # Permissions
     rm_a = RoleModule(
-        role_slug=role_a.slug,
+        role_id=role_a.id,
         module_slug=module.slug,
         is_active=True,
         can_create=True,
         can_delete=False,
     )
     rm_b = RoleModule(
-        role_slug=role_b.slug,
+        role_id=role_b.id,
         module_slug=module.slug,
         is_active=True,
         can_create=False,
         can_delete=True,
     )
     rm_c = RoleModule(
-        role_slug=role_c.slug,
+        role_id=role_c.id,
         module_slug=module.slug,
         is_active=True,
         can_create=True,
@@ -67,8 +67,8 @@ def create_test_data(session: Session):
     session.refresh(user)
 
     # Assign Roles A and B
-    ur_a = UserRole(user_id=user.id, role_slug=role_a.slug, is_active=True)
-    ur_b = UserRole(user_id=user.id, role_slug=role_b.slug, is_active=True)
+    ur_a = UserRole(user_id=user.id, role_id=role_a.id, is_active=True)
+    ur_b = UserRole(user_id=user.id, role_id=role_b.id, is_active=True)
     session.add(ur_a)
     session.add(ur_b)
     session.commit()

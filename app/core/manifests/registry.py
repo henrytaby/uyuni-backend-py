@@ -1,7 +1,7 @@
 from typing import Any
 
 import structlog
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 from app.core.manifests.models import (
     DomainManifest,
@@ -30,6 +30,28 @@ class ManifestRegistry:
 
     def get_manifests(self) -> list[DomainManifest]:
         return list(self._manifests.values())
+
+    def _get_or_create_system_role(
+        self, session: Session, slug: str, name: str | None = None
+    ) -> Role:
+        """Return the global (``tenant_id IS NULL``, ``is_system=True``) role."""
+
+        role_obj = session.exec(
+            select(Role).where(Role.slug == slug, col(Role.tenant_id).is_(None))
+        ).first()
+        if role_obj is None:
+            # Legacy fallback: rows created before tenant scoping had no flag.
+            role_obj = session.exec(select(Role).where(Role.slug == slug)).first()
+        if role_obj is None:
+            role_obj = Role(
+                name=name or slug.title(),
+                slug=slug,
+                is_active=True,
+                is_system=True,
+            )
+            session.add(role_obj)
+            session.flush()
+        return role_obj
 
     def sync(
         self, session: Session, soft_delete_missing: bool = True
@@ -64,34 +86,29 @@ class ManifestRegistry:
 
         active_role_slugs = {r.slug for r in system_roles if r.is_active}
 
+        roles_by_slug: dict[str, Role] = {}
         for r_def in system_roles:
-            role_obj = session.exec(select(Role).where(Role.slug == r_def.slug)).first()
-            if role_obj:
-                role_obj.name = r_def.name
-                role_obj.description = r_def.description
-                role_obj.sort_order = r_def.sort_order
-                role_obj.icon = r_def.icon
-                role_obj.is_active = r_def.is_active
-            else:
-                session.add(
-                    Role(
-                        name=r_def.name,
-                        slug=r_def.slug,
-                        description=r_def.description,
-                        sort_order=r_def.sort_order,
-                        icon=r_def.icon,
-                        is_active=r_def.is_active,
-                    )
-                )
+            role_obj = self._get_or_create_system_role(session, r_def.slug, r_def.name)
+            role_obj.name = r_def.name
+            role_obj.description = r_def.description
+            role_obj.sort_order = r_def.sort_order
+            role_obj.icon = r_def.icon
+            role_obj.is_active = r_def.is_active
+            role_obj.is_system = True
+            roles_by_slug[r_def.slug] = role_obj
             stats["roles_upserted"] += 1
 
         if soft_delete_missing:
-            all_roles = session.exec(select(Role)).all()
+            # Only platform/system roles are managed by manifests; tenant
+            # custom roles (tenant_id set) must never be deactivated here.
+            all_roles = session.exec(
+                select(Role).where(col(Role.tenant_id).is_(None))
+            ).all()
             for r in all_roles:
                 if r.slug not in active_role_slugs and r.is_active:
                     r.is_active = False
                     rms = session.exec(
-                        select(RoleModule).where(RoleModule.role_slug == r.slug)
+                        select(RoleModule).where(RoleModule.role_id == r.id)
                     ).all()
                     for rm in rms:
                         rm.is_active = False
@@ -185,9 +202,16 @@ class ManifestRegistry:
                     all_perms["admin"] = admin_perm
 
                     for role_slug, perm in all_perms.items():
+                        perm_role: Role | None = roles_by_slug.get(role_slug)
+                        if perm_role is None:
+                            perm_role = self._get_or_create_system_role(
+                                session, role_slug
+                            )
+                            roles_by_slug[role_slug] = perm_role
+
                         rm_obj = session.exec(
                             select(RoleModule).where(
-                                RoleModule.role_slug == role_slug,
+                                RoleModule.role_id == perm_role.id,
                                 RoleModule.module_slug == m_def.slug,
                             )
                         ).first()
@@ -202,7 +226,7 @@ class ManifestRegistry:
                         else:
                             session.add(
                                 RoleModule(
-                                    role_slug=role_slug,
+                                    role_id=perm_role.id,
                                     module_slug=m_def.slug,
                                     can_create=perm.can_create,
                                     can_update=perm.can_update,
@@ -228,29 +252,35 @@ class ManifestRegistry:
                     logger.info("module_deactivated", slug=m.slug)
 
             # Desactivar RoleModules pertenecientes a roles no activos
+            active_role_ids = {
+                role.id
+                for slug, role in roles_by_slug.items()
+                if slug in active_role_slugs
+            }
             all_role_modules = session.exec(select(RoleModule)).all()
             for rm in all_role_modules:
                 if (
-                    rm.role_slug is not None
-                    and rm.role_slug not in active_role_slugs
+                    rm.role_id is not None
+                    and rm.role_id not in active_role_ids
                     and rm.is_active
                 ):
                     rm.is_active = False
 
         # 4. Asignación formal de rol en user_roles para superusuarios/admin
+        admin_role = roles_by_slug.get("admin")
         admin_user = session.exec(select(User).where(User.username == "admin")).first()
-        if admin_user:
+        if admin_user and admin_role:
             admin_ur = session.exec(
                 select(UserRole).where(
                     UserRole.user_id == admin_user.id,
-                    UserRole.role_slug == "admin",
+                    UserRole.role_id == admin_role.id,
                 )
             ).first()
             if not admin_ur:
                 session.add(
                     UserRole(
                         user_id=admin_user.id,
-                        role_slug="admin",
+                        role_id=admin_role.id,
                         is_active=True,
                     )
                 )

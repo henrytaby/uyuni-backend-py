@@ -3,13 +3,13 @@ from typing import TYPE_CHECKING, List
 from sqlmodel import Field, Relationship
 
 from app.models.base_model import BaseModel
-from app.models.mixins import AuditMixin
+from app.models.mixins import AuditMixin, TenantScopedMixin
 
 if TYPE_CHECKING:
     from app.modules.commerce.product_masters.models import ProductMaster
 
 
-class Category(BaseModel, AuditMixin, table=True):
+class Category(BaseModel, AuditMixin, TenantScopedMixin, table=True):
     __tablename__ = "commerce_category"
 
     code: str = Field(

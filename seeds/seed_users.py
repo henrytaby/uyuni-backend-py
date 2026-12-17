@@ -8,6 +8,7 @@ from sqlmodel import Session, select
 
 from app.auth.utils import get_password_hash
 from app.core.db import engine
+from app.models.role import Role
 from app.models.user import User, UserRole
 from app.util.datetime import get_current_time
 
@@ -36,17 +37,22 @@ def create_users(session: Session):
         print("ℹ️  User 'admin' already exists")
 
     # Ensure admin has formal 'admin' role in user_roles
+    admin_role = session.exec(select(Role).where(Role.slug == "admin")).first()
+    if admin_role is None:
+        print("⚠️  Role 'admin' not found; run the manifest sync before seeding roles")
+        return
+
     admin_role_link = session.exec(
         select(UserRole).where(
             UserRole.user_id == admin_user.id,
-            UserRole.role_slug == "admin",
+            UserRole.role_id == admin_role.id,
         )
     ).first()
     if not admin_role_link:
         session.add(
             UserRole(
                 user_id=admin_user.id,
-                role_slug="admin",
+                role_id=admin_role.id,
                 is_active=True,
             )
         )

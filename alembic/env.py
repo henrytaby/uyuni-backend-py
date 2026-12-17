@@ -8,6 +8,7 @@ import app.models.audit  # noqa: F401
 import app.models.module  # noqa: F401
 import app.models.pending_asset_deletion  # noqa: F401
 import app.models.role  # noqa: F401
+import app.models.saas  # noqa: F401
 import app.models.user  # noqa: F401
 import app.modules.commerce.batches.models  # noqa: F401
 import app.modules.commerce.categories.models  # noqa: F401
@@ -27,8 +28,11 @@ from app.core.config import settings
 # access to the values within the .ini file in use.
 config = context.config
 
-# Set the sqlalchemy.url in the config object from settings
-config.set_main_option("sqlalchemy.url", settings.DATABASE_URL)
+# Set the sqlalchemy.url in the config object from settings.
+# DDL (CREATE INDEX CONCURRENTLY, RLS, triggers) may require a more privileged
+# role than the runtime app; prefer MIGRATION_DATABASE_URL when provided.
+_migration_url = settings.MIGRATION_DATABASE_URL or settings.DATABASE_URL
+config.set_main_option("sqlalchemy.url", _migration_url)
 
 # Interpret the config file for Python logging.
 # This line sets up loggers basically.

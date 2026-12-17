@@ -43,7 +43,7 @@ def create_test_data(session: Session):
     # Assign Module to Roles
     # Admin Role: CREATE, UPDATE
     rm_admin = RoleModule(
-        role_slug=role_admin.slug,
+        role_id=role_admin.id,
         module_slug=module.slug,
         is_active=True,
         can_create=True,
@@ -52,7 +52,7 @@ def create_test_data(session: Session):
     )
     # Guest Role: ACTIVE (Implicit Read), but no write
     rm_guest = RoleModule(
-        role_slug=role_guest.slug,
+        role_id=role_guest.id,
         module_slug=module.slug,
         is_active=True,
         can_create=False,
@@ -120,7 +120,7 @@ def test_read_access(session: Session):
     session.refresh(user)
 
     # Assign Guest Role
-    ur = UserRole(user_id=user.id, role_slug=role_guest.slug, is_active=True)
+    ur = UserRole(user_id=user.id, role_id=role_guest.id, is_active=True)
     session.add(ur)
     session.commit()
     session.refresh(user)  # Reload relationships
@@ -148,7 +148,7 @@ def test_create_access_allowed(session: Session):
     session.refresh(user)
 
     # Assign Admin Role
-    ur = UserRole(user_id=user.id, role_slug=role_admin.slug, is_active=True)
+    ur = UserRole(user_id=user.id, role_id=role_admin.id, is_active=True)
     session.add(ur)
     session.commit()
     session.refresh(user)
@@ -175,7 +175,7 @@ def test_create_access_denied(session: Session):
     session.refresh(user)
 
     # Assign Guest Role (Read only)
-    ur = UserRole(user_id=user.id, role_slug=role_guest.slug, is_active=True)
+    ur = UserRole(user_id=user.id, role_id=role_guest.id, is_active=True)
     session.add(ur)
     session.commit()
     session.refresh(user)
@@ -206,7 +206,7 @@ def test_aggregated_access(session: Session):
 
     # Assign Module Permissions
     rm_a = RoleModule(
-        role_slug=role_a.slug,
+        role_id=role_a.id,
         module_slug=module.slug,
         is_active=True,
         can_create=True,
@@ -214,7 +214,7 @@ def test_aggregated_access(session: Session):
         can_delete=False,
     )
     rm_b = RoleModule(
-        role_slug=role_b.slug,
+        role_id=role_b.id,
         module_slug=module.slug,
         is_active=True,
         can_create=False,
@@ -236,8 +236,8 @@ def test_aggregated_access(session: Session):
     session.commit()
     session.refresh(user)
 
-    ur_a = UserRole(user_id=user.id, role_slug=role_a.slug, is_active=True)
-    ur_b = UserRole(user_id=user.id, role_slug=role_b.slug, is_active=True)
+    ur_a = UserRole(user_id=user.id, role_id=role_a.id, is_active=True)
+    ur_b = UserRole(user_id=user.id, role_id=role_b.id, is_active=True)
     session.add(ur_a)
     session.add(ur_b)
     session.commit()

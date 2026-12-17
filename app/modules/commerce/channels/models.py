@@ -3,13 +3,13 @@ from typing import TYPE_CHECKING, List
 from sqlmodel import Field, Relationship
 
 from app.models.base_model import BaseModel
-from app.models.mixins import AuditMixin
+from app.models.mixins import AuditMixin, TenantScopedMixin
 
 if TYPE_CHECKING:
     from app.modules.commerce.sales.models import Sale
 
 
-class SalesChannel(BaseModel, AuditMixin, table=True):
+class SalesChannel(BaseModel, AuditMixin, TenantScopedMixin, table=True):
     __tablename__ = "commerce_channel"
 
     code: str = Field(

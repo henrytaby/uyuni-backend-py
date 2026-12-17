@@ -10,7 +10,7 @@ from app.core.manifests import (
 )
 from app.core.manifests.registry import ManifestRegistry
 from app.models.module import Module, ModuleGroup
-from app.models.role import RoleModule
+from app.models.role import Role, RoleModule
 from app.models.user import User, UserRole
 
 
@@ -45,10 +45,12 @@ def test_manifest_sync_populates_database(session: Session):
         assert mod.is_active is True
 
     # Verificar que admin tiene permisos sobre los módulos de Comercio
+    admin_role = session.exec(select(Role).where(Role.slug == "admin")).first()
+    assert admin_role is not None
     for slug in ["products", "batches", "sales"]:
         rm = session.exec(
             select(RoleModule).where(
-                RoleModule.role_slug == "admin", RoleModule.module_slug == slug
+                RoleModule.role_id == admin_role.id, RoleModule.module_slug == slug
             )
         ).first()
         assert rm is not None
@@ -182,5 +184,6 @@ def test_admin_user_role_auto_linked(session: Session):
         select(UserRole).where(UserRole.user_id == admin_user.id)
     ).first()
     assert ur_after is not None
-    assert ur_after.role_slug == "admin"
+    assert ur_after.role is not None
+    assert ur_after.role.slug == "admin"
     assert ur_after.is_active is True

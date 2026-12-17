@@ -5,7 +5,7 @@ from uuid import UUID
 from sqlmodel import Field, Relationship
 
 from app.models.base_model import BaseModel
-from app.models.mixins import AuditMixin
+from app.models.mixins import AuditMixin, TenantScopedMixin
 
 if TYPE_CHECKING:
     from app.modules.commerce.batches.models import Batch
@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from app.modules.commerce.sales.models import SaleItem
 
 
-class Product(BaseModel, AuditMixin, table=True):
+class Product(BaseModel, AuditMixin, TenantScopedMixin, table=True):
     __tablename__ = "commerce_product"
 
     # 1. Relación obligatoria con el Catálogo Maestro

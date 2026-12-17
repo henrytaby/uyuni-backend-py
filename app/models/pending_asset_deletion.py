@@ -2,10 +2,10 @@ from sqlalchemy import Index
 from sqlmodel import Field
 
 from app.models.base_model import BaseModel
-from app.models.mixins import AuditMixin
+from app.models.mixins import AuditMixin, TenantScopedMixin
 
 
-class PendingAssetDeletion(BaseModel, AuditMixin, table=True):
+class PendingAssetDeletion(BaseModel, AuditMixin, TenantScopedMixin, table=True):
     """Cola persistente de assets de Cloudinary pendientes de eliminar."""
 
     __tablename__ = "pending_asset_deletion"

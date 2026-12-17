@@ -4,14 +4,14 @@ from typing import TYPE_CHECKING, List
 from sqlmodel import Field, Relationship
 
 from app.models.base_model import BaseModel
-from app.models.mixins import AuditMixin
+from app.models.mixins import AuditMixin, TenantScopedMixin
 from app.modules.commerce.constants import RoundFinancialStatus
 
 if TYPE_CHECKING:
     from app.modules.commerce.batches.models import Batch
 
 
-class InvestmentRound(BaseModel, AuditMixin, table=True):
+class InvestmentRound(BaseModel, AuditMixin, TenantScopedMixin, table=True):
     __tablename__ = "commerce_investment_round"
 
     code: str = Field(

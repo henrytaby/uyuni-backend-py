@@ -6,10 +6,11 @@ from sqlalchemy import JSON, Column, DateTime
 from sqlmodel import Field
 
 from app.models.base_model import BaseModel
+from app.models.mixins import TenantMixin
 from app.util.datetime import get_current_time
 
 
-class AuditLog(BaseModel, table=True):
+class AuditLog(BaseModel, TenantMixin, table=True):
     __tablename__ = "audit_log"
 
     # id inherited from BaseModel (UUID)

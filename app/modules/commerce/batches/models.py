@@ -5,14 +5,14 @@ from uuid import UUID
 from sqlmodel import Field, Relationship
 
 from app.models.base_model import BaseModel
-from app.models.mixins import AuditMixin
+from app.models.mixins import AuditMixin, TenantScopedMixin
 
 if TYPE_CHECKING:
     from app.modules.commerce.products.models import Product
     from app.modules.commerce.rounds.models import InvestmentRound
 
 
-class Batch(BaseModel, AuditMixin, table=True):
+class Batch(BaseModel, AuditMixin, TenantScopedMixin, table=True):
     __tablename__ = "commerce_batch"
 
     code: str = Field(

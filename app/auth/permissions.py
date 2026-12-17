@@ -51,9 +51,9 @@ class PermissionChecker:
             found_role = False
             for ur in user.user_roles:
                 if (
-                    ur.role_slug == active_role_slug
+                    ur.role
+                    and ur.role.slug == active_role_slug
                     and ur.is_active
-                    and ur.role
                     and ur.role.is_active
                 ):
                     roles_to_check.append(ur.role)

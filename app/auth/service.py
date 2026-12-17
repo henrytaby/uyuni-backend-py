@@ -122,7 +122,7 @@ class AuthService:
     def _log_failed_login_attempt(
         self,
         user_id: uuid.UUID | None,
-        username: str,
+        username: str | None,
         ip: str,
         user_agent: str,
     ) -> None:
@@ -373,9 +373,9 @@ class AuthService:
         # Check if user has this role active
         for ur in user.user_roles:
             if (
-                ur.role_slug == role_slug
+                ur.role
+                and ur.role.slug == role_slug
                 and ur.is_active
-                and ur.role
                 and ur.role.is_active
             ):
                 return ur.role
