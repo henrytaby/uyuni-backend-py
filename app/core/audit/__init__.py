@@ -1,4 +1,5 @@
 from .context import (
+    clear_audit_context,
     get_audit_ip_address,
     get_audit_user_agent,
     get_audit_user_id,
@@ -11,6 +12,7 @@ from .middleware import AuditMiddleware
 
 __all__ = [
     "set_audit_context",
+    "clear_audit_context",
     "get_audit_user_id",
     "get_audit_username",
     "get_audit_ip_address",

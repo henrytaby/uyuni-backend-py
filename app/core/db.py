@@ -1,5 +1,6 @@
 import json
 import uuid
+from collections.abc import Iterator
 from typing import Annotated, Any
 
 from fastapi import Depends
@@ -8,6 +9,7 @@ from sqlmodel import Session, SQLModel, create_engine
 
 from app.core.config import settings
 from app.core.filters import register_sqlite_unaccent
+from app.core.uow import UnitOfWork
 
 # from ..models.module import Module, ModuleGroup
 # from ..models.role import Role, RoleModule
@@ -55,9 +57,35 @@ def create_db_and_tables():
     SQLModel.metadata.create_all(engine)
 
 
-def get_session():
-    with Session(engine) as session:
-        yield session
+def get_uow() -> Iterator[UnitOfWork]:
+    """Dependency: una única transacción (UnitOfWork) por request HTTP.
+
+    - Sin excepción: ``COMMIT`` único al finalizar el request.
+    - Con excepción: ``ROLLBACK`` completo (p. ej. un 400/401/403 de negocio).
+    """
+    uow = UnitOfWork(engine)
+    with uow:
+        yield uow
+
+
+def get_session(uow: Annotated[UnitOfWork, Depends(get_uow)]) -> Session:
+    """Dependency: expone la ``Session`` gestionada por el ``UnitOfWork``.
+
+    Mantiene la compatibilidad con los routers que dependen de ``SessionDep``
+    mientras se comparte la misma transacción del request.
+    """
+    return uow.session
 
 
 SessionDep = Annotated[Session, Depends(get_session)]
+UoWDep = Annotated[UnitOfWork, Depends(get_uow)]
+
+
+def open_dedicated_session(session: Session) -> Session:
+    """Abre una ``Session`` independiente contra el bind de ``session``.
+
+    Se usa para operaciones que deben persistir aunque la transacción del
+    request haga rollback (lockout de login, outbox de assets huérfanos) sin
+    ejecutar ``commit()`` sobre la sesión del ``UnitOfWork``.
+    """
+    return Session(session.get_bind())

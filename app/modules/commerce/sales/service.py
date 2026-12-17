@@ -212,21 +212,21 @@ class SaleService:
         return batch_ids, round_ids
 
     def _sync_affected_batches_and_rounds(
-        self, batch_ids: set[UUID], round_ids: set[UUID], *, commit: bool = True
+        self, batch_ids: set[UUID], round_ids: set[UUID]
     ) -> None:
         if batch_ids:
             from app.modules.commerce.batches.service import BatchService
 
             batch_service = BatchService(self.session)
             for b_id in batch_ids:
-                batch_service.sync_financial_status(b_id, commit=commit)
+                batch_service.sync_financial_status(b_id)
 
         if round_ids:
             from app.modules.commerce.rounds.service import InvestmentRoundService
 
             round_service = InvestmentRoundService(self.session)
             for r_id in round_ids:
-                round_service.recalculate_round(r_id, commit=commit)
+                round_service.recalculate_round(r_id)
 
     _SALE_NUMBER_MAX_ATTEMPTS = 3
 
@@ -330,7 +330,7 @@ class SaleService:
                 sale.id, prepared_items
             )
             self._sync_affected_batches_and_rounds(
-                affected_batch_ids, affected_round_ids, commit=False
+                affected_batch_ids, affected_round_ids
             )
 
         return self._reload_sale(sale)
@@ -464,7 +464,7 @@ class SaleService:
                 setattr(sale, key, value)
             self.session.add(sale)
             self._sync_affected_batches_and_rounds(
-                affected_batch_ids, affected_round_ids, commit=False
+                affected_batch_ids, affected_round_ids
             )
 
         return self._reload_sale(sale)
@@ -590,7 +590,7 @@ class SaleService:
 
             self.session.delete(sale)
             self._sync_affected_batches_and_rounds(
-                affected_batch_ids, affected_round_ids, commit=False
+                affected_batch_ids, affected_round_ids
             )
         return True
 

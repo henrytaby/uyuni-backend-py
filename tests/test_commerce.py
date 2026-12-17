@@ -5305,6 +5305,7 @@ def test_delete_services_map_integrity_errors_to_bad_request(
     product = ProductService(session).create(
         Product(master_product_id=master.id, cost_price=5.0)
     )
+    session.commit()
     integrity_error = IntegrityError("DELETE", {}, Exception("FK violation"))
 
     with patch(
@@ -5344,6 +5345,7 @@ def test_batch_and_round_delete_map_integrity_errors_to_bad_request(
     round_obj = InvestmentRoundService(session).create(
         InvestmentRound(code="RONDA-FK-CONFLICT", name="Ronda Conflicto")
     )
+    session.commit()
     integrity_error = IntegrityError("DELETE", {}, Exception("FK violation"))
 
     with patch(
@@ -5394,6 +5396,7 @@ def test_product_delete_rolls_back_when_batch_recalc_fails(
             cost_price=5.0,
         )
     )
+    session.commit()
 
     with patch(
         "app.modules.commerce.batches.service.BatchService.recalculate_from_products",
@@ -5443,6 +5446,7 @@ def test_sale_delete_rolls_back_stock_when_sync_fails(session: Session) -> None:
         )
     )
     sale_id = sale.id
+    session.commit()
 
     with patch.object(
         SaleService,
@@ -5487,6 +5491,7 @@ def test_product_and_sale_create_roll_back_when_recalc_fails(
             purchase_price=10.0,
         )
     )
+    session.commit()
 
     with patch(
         "app.modules.commerce.batches.service.BatchService.recalculate_from_products",
@@ -5516,6 +5521,7 @@ def test_product_and_sale_create_roll_back_when_recalc_fails(
             minimum_price=10.0,
         )
     )
+    session.commit()
     with patch.object(
         SaleService,
         "_sync_affected_batches_and_rounds",
@@ -5676,6 +5682,7 @@ def test_product_master_update_rolls_back_when_link_creation_fails(
             published_price=20.0,
         )
     )
+    session.commit()
 
     with patch.object(
         ProductMasterService,
@@ -5714,6 +5721,12 @@ def _make_sellable_product(session: Session, *, item_number: int) -> Product:
             initial_quantity=3,
         )
     )
+
+
+def _commit_sellable_product(session: Session, *, item_number: int) -> Product:
+    product = _make_sellable_product(session, item_number=item_number)
+    session.commit()
+    return product
 
 
 def test_sale_number_is_always_server_assigned(session: Session):
@@ -5773,7 +5786,7 @@ def test_create_retries_on_sale_number_collision(
 def test_create_rolls_back_on_late_failure(
     session: Session, monkeypatch: pytest.MonkeyPatch
 ):
-    product = _make_sellable_product(session, item_number=9003)
+    product = _commit_sellable_product(session, item_number=9003)
     service = SaleService(session)
 
     def _fail_sync(*args, **kwargs):
@@ -5806,7 +5819,7 @@ def test_create_rolls_back_on_late_failure(
 def test_update_rolls_back_items_and_stock_on_late_failure(
     session: Session, monkeypatch: pytest.MonkeyPatch
 ):
-    product = _make_sellable_product(session, item_number=9004)
+    product = _commit_sellable_product(session, item_number=9004)
     service = SaleService(session)
 
     sale = service.create(
@@ -5821,6 +5834,7 @@ def test_update_rolls_back_items_and_stock_on_late_failure(
             ],
         )
     )
+    session.commit()
     original_item_ids = {item.id for item in sale.items}
 
     def _fail_sync(*args, **kwargs):

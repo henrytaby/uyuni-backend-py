@@ -1,18 +1,19 @@
-import sys
 import os
+import sys
 import uuid
 from datetime import date
-from typing import Optional
 
 # Setup import path for the app
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from sqlmodel import SQLModel, Field, create_engine, Session, select, update
-from app.core.config import settings
-from app.core.db import engine as local_engine
 from app.modules.core.org_units.models import OrgUnit
 from app.modules.core.positions.models import StaffPosition
 from app.modules.core.staff.models import Staff
+from sqlmodel import Field, Session, SQLModel, create_engine, select, update
+
+from app.core.config import settings
+from app.core.db import engine as local_engine
+from app.core.uow import UnitOfWork
 
 
 # ==========================================
@@ -72,12 +73,13 @@ def run_sync():
     print("Connecting to an_core...")
     external_engine = create_engine(settings.SYNC_DATABASE_URL, echo=False)
 
-    with Session(external_engine) as ext_session, Session(local_engine) as loc_session:
+    with Session(external_engine) as ext_session, UnitOfWork(local_engine) as uow:
+        loc_session = uow.session
         print("--- Deprecating all existing records (is_active = False) ---")
         loc_session.exec(update(Staff).values(is_active=False))
         loc_session.exec(update(StaffPosition).values(is_active=False))
         loc_session.exec(update(OrgUnit).values(is_active=False))
-        loc_session.commit()
+        uow.commit()
 
         # 1. Sync Cargos
         print("--- Syncing Cargos (StaffPosition) ---")
@@ -104,7 +106,7 @@ def run_sync():
                 local_pos.position_type = cargo.tipo_puesto
                 local_pos.is_active = cargo.is_active
                 loc_session.add(local_pos)
-        loc_session.commit()
+        uow.commit()
         print(f"Synced {len(cargos)} cargos.")
 
         # 2. Sync Unidades Organizacionales
@@ -136,7 +138,7 @@ def run_sync():
                 local_uni.type = uni.tipo
                 local_uni.is_active = uni.is_active
                 loc_session.add(local_uni)
-        loc_session.commit()
+        uow.commit()
 
         # Pass 2: Map parent_id
         for uni in unidades:
@@ -150,7 +152,7 @@ def run_sync():
                 if local_uni and parent_uni:
                     local_uni.parent_id = parent_uni.id
                     loc_session.add(local_uni)
-        loc_session.commit()
+        uow.commit()
         print(f"Synced {len(unidades)} unidades organizacionales.")
 
         # 3. Sync Funcionarios
@@ -184,7 +186,8 @@ def run_sync():
             # Only sync if we resolved the required relationships
             if not position_uuid or not org_unit_uuid:
                 print(
-                    f"Skipping Funcionario {func.id} due to missing position or org_unit relation in local DB."
+                    f"Skipping Funcionario {func.id} due to missing "
+                    "position or org_unit relation in local DB."
                 )
                 continue
 
@@ -232,7 +235,7 @@ def run_sync():
                 local_staff.org_unit_id = org_unit_uuid
                 loc_session.add(local_staff)
 
-        loc_session.commit()
+        uow.commit()
         print(f"Synced {len(funcionarios)} funcionarios.")
         print("Data synchronization completed successfully.")
 

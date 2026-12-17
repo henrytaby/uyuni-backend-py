@@ -300,9 +300,7 @@ class CatalogImageUploader:
 
         try:
             with urllib.request.urlopen(req, timeout=120) as resp:
-                data: list[dict[str, Any]] = json.loads(
-                    resp.read().decode("utf-8")
-                )
+                data: list[dict[str, Any]] = json.loads(resp.read().decode("utf-8"))
                 return data
         except urllib.error.HTTPError as exc:
             if exc.code == 401:

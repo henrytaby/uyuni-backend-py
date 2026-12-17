@@ -178,18 +178,19 @@ class BaseRepository[ModelType: SQLModel]:
             self.session.exec(self._select_for_update_statement(id)).one_or_none(),
         )
 
-    def create(self, obj: ModelType, *, commit: bool = True) -> ModelType:
+    def create(self, obj: ModelType) -> ModelType:
+        """Persiste ``obj`` con ``flush()`` (sin ``commit()``).
+
+        El ``commit`` pertenece al ``UnitOfWork`` del request. El ``flush``
+        materializa el ``id`` generado en la transacción actual.
+        """
         self.session.add(obj)
-        if commit:
-            self.session.commit()
-            self.session.refresh(obj)
-        else:
-            self.session.flush()
+        self.session.flush()
+        self.session.refresh(obj)
         return obj
 
-    def update(
-        self, id: uuid.UUID | int, obj_data: dict, *, commit: bool = True
-    ) -> Optional[ModelType]:
+    def update(self, id: uuid.UUID | int, obj_data: dict) -> Optional[ModelType]:
+        """Actualiza un registro existente con ``flush()`` (sin ``commit()``)."""
         db_obj = self.get_by_id(id)
         if not db_obj:
             return None
@@ -198,21 +199,16 @@ class BaseRepository[ModelType: SQLModel]:
             setattr(db_obj, key, value)
 
         self.session.add(db_obj)
-        if commit:
-            self.session.commit()
-            self.session.refresh(db_obj)
-        else:
-            self.session.flush()
+        self.session.flush()
+        self.session.refresh(db_obj)
         return db_obj
 
-    def delete(self, id: uuid.UUID | int, *, commit: bool = True) -> bool:
+    def delete(self, id: uuid.UUID | int) -> bool:
+        """Elimina un registro con ``flush()`` (sin ``commit()``)."""
         db_obj = self.get_by_id(id)
         if not db_obj:
             return False
 
         self.session.delete(db_obj)
-        if commit:
-            self.session.commit()
-        else:
-            self.session.flush()
+        self.session.flush()
         return True

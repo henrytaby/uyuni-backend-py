@@ -10,7 +10,7 @@ from app.core.config import settings
 from app.core.network import get_client_ip
 from app.models.audit import AuditLog
 
-from .context import set_audit_context
+from .context import clear_audit_context, set_audit_context
 
 logger = structlog.get_logger("audit.middleware")
 
@@ -23,9 +23,19 @@ class AuditMiddleware(BaseHTTPMiddleware):
     middleware and endpoints. The engine is assigned during the application
     lifespan (see ``main.py``) and can be swapped in tests by setting
     ``app.state.engine = test_engine``.
+
+    The access log is written in an **independent** session, so it persists even
+    when the business transaction rolled back (e.g. a ``400``/``403`` response).
     """
 
     async def dispatch(self, request: Request, call_next):
+        try:
+            return await self._dispatch(request, call_next)
+        finally:
+            # Garantiza limpieza de los ContextVars aunque el request falle.
+            clear_audit_context()
+
+    async def _dispatch(self, request: Request, call_next):
         # 1. Extract User ID from Token for context tracking
         user_id: uuid.UUID | None = None
         username: str = "Anonymous"
@@ -83,7 +93,7 @@ class AuditMiddleware(BaseHTTPMiddleware):
         if hasattr(request.state, "skip_audit") and request.state.skip_audit:
             return response
 
-        # 7. Log Access — engine resolved from app.state (FastAPI native pattern).
+        # 7. Log Access — independent session from app.state (FastAPI pattern).
         try:
             with Session(request.app.state.engine) as session:
                 log = AuditLog(

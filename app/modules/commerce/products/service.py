@@ -66,13 +66,11 @@ class ProductService:
             self.session,
             "No se pudo crear el producto por un conflicto de datos.",
         ):
-            created = self.repository.create(data, commit=False)
+            created = self.repository.create(data)
             if created.batch_id:
                 from app.modules.commerce.batches.service import BatchService
 
-                BatchService(self.session).recalculate_from_products(
-                    created.batch_id, commit=False
-                )
+                BatchService(self.session).recalculate_from_products(created.batch_id)
 
         return created
 
@@ -213,13 +211,11 @@ class ProductService:
                 batch_service.recalculate_from_products(
                     product.batch_id,
                     force_product_counts=(force_old_batch if same_batch else False),
-                    commit=False,
                 )
             if old_batch_id and old_batch_id != product.batch_id:
                 batch_service.recalculate_from_products(
                     old_batch_id,
                     force_product_counts=force_old_batch,
-                    commit=False,
                 )
 
         self.session.refresh(product)
@@ -264,14 +260,13 @@ class ProductService:
             "No se puede eliminar el producto porque tiene registros "
             "dependientes asociados.",
         ):
-            success = self.repository.delete(id, commit=False)
+            success = self.repository.delete(id)
             if success and batch_id:
                 from app.modules.commerce.batches.service import BatchService
 
                 BatchService(self.session).recalculate_from_products(
                     batch_id,
                     force_product_counts=force_batch_counts,
-                    commit=False,
                 )
             if success:
                 AssetDeletionService(self.session).enqueue(
@@ -396,7 +391,7 @@ class ProductService:
         AssetDeletionService(self.session).enqueue(
             public_ids, reason="product_image_deleted"
         )
-        self.session.commit()
+        self.session.flush()
         return deleted_count
 
     def reorder_images(
@@ -412,5 +407,5 @@ class ProductService:
                 img.sort_order = item.sort_order
                 self.session.add(img)
 
-        self.session.commit()
+        self.session.flush()
         return self.get_images(product_id)

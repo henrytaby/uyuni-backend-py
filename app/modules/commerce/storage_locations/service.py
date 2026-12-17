@@ -73,7 +73,7 @@ class StorageLocationService:
             f"No se puede eliminar la ubicación '{label}' porque tiene "
             "registros dependientes asociados.",
         ):
-            return self.repository.delete(id, commit=False)
+            return self.repository.delete(id)
 
     def count(
         self,

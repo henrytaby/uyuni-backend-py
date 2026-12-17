@@ -24,13 +24,11 @@ class BatchService:
         self.session = session
         self.repository = BatchRepository(session)
 
-    def _sync_round(self, round_id: UUID | None, *, commit: bool = True) -> None:
+    def _sync_round(self, round_id: UUID | None) -> None:
         if round_id:
             from app.modules.commerce.rounds.service import InvestmentRoundService
 
-            InvestmentRoundService(self.session).recalculate_round(
-                round_id, commit=commit
-            )
+            InvestmentRoundService(self.session).recalculate_round(round_id)
 
     def _require_round(self, round_id: UUID | None) -> None:
         from app.core.exceptions import BadRequestException
@@ -72,9 +70,9 @@ class BatchService:
             self.session,
             "No se pudo crear la caja/lote por un conflicto de datos.",
         ):
-            created = self.repository.create(data, commit=False)
+            created = self.repository.create(data)
             if created.investment_round_id:
-                self._sync_round(created.investment_round_id, commit=False)
+                self._sync_round(created.investment_round_id)
         return created
 
     def get_all(
@@ -171,11 +169,11 @@ class BatchService:
             "No se pudo actualizar la caja/lote por un conflicto de datos.",
         ):
             self.session.add(batch)
-            self.sync_financial_status(batch.id, commit=False)
+            self.sync_financial_status(batch.id)
             if batch.investment_round_id:
-                self._sync_round(batch.investment_round_id, commit=False)
+                self._sync_round(batch.investment_round_id)
             if old_round_id and old_round_id != batch.investment_round_id:
-                self._sync_round(old_round_id, commit=False)
+                self._sync_round(old_round_id)
 
         self.session.refresh(batch)
         return batch
@@ -208,9 +206,9 @@ class BatchService:
             f"No se puede eliminar la caja/lote '{batch_label}' porque tiene "
             "registros dependientes asociados.",
         ):
-            deleted = self.repository.delete(id, commit=False)
+            deleted = self.repository.delete(id)
             if deleted and round_id:
-                self._sync_round(round_id, commit=False)
+                self._sync_round(round_id)
         return deleted
 
     def count(
@@ -225,8 +223,6 @@ class BatchService:
         batch_id: UUID,
         revalue_sales: bool = True,
         force_product_counts: bool = False,
-        *,
-        commit: bool = True,
     ) -> Batch | None:
         """
         Recalcula automáticamente el conteo de ítems y costo unitario del lote
@@ -293,21 +289,15 @@ class BatchService:
             batch.unit_cost = 0.0
 
         self.session.add(batch)
-        if commit:
-            self.session.commit()
-            self.session.refresh(batch)
-        else:
-            self.session.flush()
+        self.session.flush()
 
-        self._revalue_batch_after_recalculate(
-            batch, revalue_sales=revalue_sales, commit=commit
-        )
+        self._revalue_batch_after_recalculate(batch, revalue_sales=revalue_sales)
 
         # Sincronizar estado financiero del lote
-        self.sync_financial_status(batch_id, commit=commit)
+        self.sync_financial_status(batch_id)
 
         if batch.investment_round_id:
-            self._sync_round(batch.investment_round_id, commit=commit)
+            self._sync_round(batch.investment_round_id)
 
         return batch
 
@@ -328,12 +318,12 @@ class BatchService:
         )
 
     def _revalue_batch_after_recalculate(
-        self, batch: Batch, *, revalue_sales: bool, commit: bool
+        self, batch: Batch, *, revalue_sales: bool
     ) -> None:
         """Revalúa costos de productos/ventas según el método de costeo del lote."""
         if batch.costing_method in ("SPECIFIC_ITEM", "ON_DEMAND", "WHOLESALE"):
             if revalue_sales:
-                self._revalue_sales_by_product_costs(batch.id, commit=commit)
+                self._revalue_sales_by_product_costs(batch.id)
             return
 
         if batch.costing_method == "WEIGHTED_RETAIL" and self._batch_has_prorated_costs(
@@ -342,13 +332,12 @@ class BatchService:
             self.allocate_relative_costs(
                 batch.id,
                 revalue_sales=revalue_sales,
-                commit=commit,
                 sync_round=False,
             )
             return
 
         if revalue_sales:
-            self.revalue_batch_sales(batch.id, batch.unit_cost, commit=commit)
+            self.revalue_batch_sales(batch.id, batch.unit_cost)
 
     @staticmethod
     def _resolve_financial_status(total_cost: float, collected_amount: float) -> str:
@@ -360,7 +349,7 @@ class BatchService:
             return "CASI_TABLAS"
         return "EN_RECUPERACION"
 
-    def sync_financial_status(self, batch_id: UUID, *, commit: bool = True) -> str:
+    def sync_financial_status(self, batch_id: UUID) -> str:
         """
         Calcula y actualiza automáticamente el estado financiero del lote
         (EN_RECUPERACION, CASI_TABLAS, RECUPERADO) según las ventas cobradas.
@@ -388,11 +377,7 @@ class BatchService:
         if batch.financial_status != status:
             batch.financial_status = status
             self.session.add(batch)
-            if commit:
-                self.session.commit()
-                self.session.refresh(batch)
-            else:
-                self.session.flush()
+            self.session.flush()
 
         return batch.financial_status
 
@@ -692,9 +677,7 @@ class BatchService:
 
         return BatchPortfolioReportRead(summary=summary, items=items)
 
-    def _recalculate_affected_sales(
-        self, affected_sale_ids: set[UUID], *, commit: bool = True
-    ) -> int:
+    def _recalculate_affected_sales(self, affected_sale_ids: set[UUID]) -> int:
         """Recalcula total_cost y net_profit en las ventas cabecera afectadas."""
         from app.modules.commerce.sales.models import Sale, SaleItem
 
@@ -713,15 +696,10 @@ class BatchService:
             sale.net_profit = round(sale.total_collected - recalculated_total_cost, 2)
             self.session.add(sale)
 
-        if commit:
-            self.session.commit()
-        else:
-            self.session.flush()
+        self.session.flush()
         return len(affected_sale_ids)
 
-    def revalue_batch_sales(
-        self, batch_id: UUID, new_unit_cost: float, *, commit: bool = True
-    ) -> int:
+    def revalue_batch_sales(self, batch_id: UUID, new_unit_cost: float) -> int:
         """
         Revalúa todas las ventas históricas asociadas a este lote.
         Actualiza sale_item.unit_cost, net_margin, y el total_cost y net_profit.
@@ -743,7 +721,7 @@ class BatchService:
             self.session.add(item)
             affected_sale_ids.add(item.sale_id)
 
-        return self._recalculate_affected_sales(affected_sale_ids, commit=commit)
+        return self._recalculate_affected_sales(affected_sale_ids)
 
     def allocate_relative_costs(
         self,
@@ -751,7 +729,6 @@ class BatchService:
         basis: str = "published_price",
         revalue_sales: bool = True,
         *,
-        commit: bool = True,
         sync_round: bool = True,
     ) -> Batch | None:
         """
@@ -790,11 +767,7 @@ class BatchService:
         )
         products = list(self.session.exec(stmt).all())
         if not products:
-            if commit:
-                self.session.commit()
-                self.session.refresh(batch)
-            else:
-                self.session.flush()
+            self.session.flush()
             return batch
 
         def get_item_basis_price(prod: Product) -> float:
@@ -830,14 +803,11 @@ class BatchService:
             for p in products:
                 p.cost_price = flat_cost
                 self.session.add(p)
-            if commit:
-                self.session.commit()
-            else:
-                self.session.flush()
+            self.session.flush()
             if revalue_sales:
-                self.revalue_batch_sales(batch_id, flat_cost, commit=commit)
+                self.revalue_batch_sales(batch_id, flat_cost)
             if sync_round and batch.investment_round_id:
-                self._sync_round(batch.investment_round_id, commit=commit)
+                self._sync_round(batch.investment_round_id)
             return batch
 
         cost_factor = batch.total_cost / total_basis
@@ -861,23 +831,17 @@ class BatchService:
         last_p.cost_price = last_item_cost
         self.session.add(last_p)
 
-        if commit:
-            self.session.commit()
-            self.session.refresh(batch)
-        else:
-            self.session.flush()
+        self.session.flush()
 
         if revalue_sales:
-            self._revalue_sales_by_product_costs(batch_id, commit=commit)
+            self._revalue_sales_by_product_costs(batch_id)
 
         if sync_round and batch.investment_round_id:
-            self._sync_round(batch.investment_round_id, commit=commit)
+            self._sync_round(batch.investment_round_id)
 
         return batch
 
-    def _revalue_sales_by_product_costs(
-        self, batch_id: UUID, *, commit: bool = True
-    ) -> int:
+    def _revalue_sales_by_product_costs(self, batch_id: UUID) -> int:
         """
         Revalúa ventas históricas de un lote usando el cost_price específico.
         """
@@ -898,4 +862,4 @@ class BatchService:
             self.session.add(item)
             affected_sale_ids.add(item.sale_id)
 
-        return self._recalculate_affected_sales(affected_sale_ids, commit=commit)
+        return self._recalculate_affected_sales(affected_sale_ids)

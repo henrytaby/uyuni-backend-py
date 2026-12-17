@@ -42,7 +42,6 @@ def _require_db_urls() -> tuple[str, str]:
     return src_url, neon_url
 
 
-
 def _format_target(url: str) -> str:
     """Devuelve solo host y base de datos sin exponer credenciales."""
     parsed = urlparse(url)
@@ -68,6 +67,7 @@ def _require_db_urls() -> tuple[str, str]:
             "Faltan variables de entorno requeridas en .env: " + ", ".join(missing)
         )
     return src_url, neon_url
+
 
 TABLES_IN_ORDER = [
     "alembic_version",
